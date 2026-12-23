@@ -8,6 +8,7 @@ import { normalizeAuditOptions, normalizeTtlOptions, pickReasoningEffort, Option
 import { buildCachePayload, buildInputSample, randomToken } from '../src/core/payload.mjs'
 import { classifyInputCount, estimateTokens, textStats } from '../src/core/token-estimate.mjs'
 import { buildTtlReport } from '../src/core/report.mjs'
+import { estimateRemainingSeconds } from '../src/core/format.mjs'
 import { callModel } from '../src/core/probe-call.mjs'
 import { executeTtlJob, inferTtlSummary, isCacheHit } from '../src/core/ttl.mjs'
 import { JobManager } from '../src/core/jobs.mjs'
@@ -274,4 +275,33 @@ test('jobs: ignores a job store with an unsupported version', async () => {
   await manager.load()
   assert.deepEqual(manager.list(), [])
   assert.ok(warnings.some((line) => line.includes('unsupported version')))
+})
+
+test('eta: estimates remaining time for TTL and sequential probe jobs', () => {
+  const now = 1_700_000_000_000
+  const ttl = {
+    kind: 'ttl',
+    status: 'running',
+    items: [
+      { phase: 'done', probeAt: null },
+      { phase: 'waiting', probeAt: now + 60_000 },
+      { phase: 'waiting', probeAt: now + 15_000 },
+    ],
+  }
+  assert.equal(estimateRemainingSeconds(ttl, now), 60)
+  assert.equal(estimateRemainingSeconds({ ...ttl, items: [{ phase: 'warming', probeAt: null }, { phase: 'waiting', probeAt: now + 5000 }] }, now), null)
+  assert.equal(estimateRemainingSeconds({ ...ttl, status: 'done' }, now), 0)
+
+  const audit = {
+    kind: 'audit',
+    status: 'running',
+    probes: [
+      { phase: 'done', result: { durationMs: 1000 } },
+      { phase: 'done', result: { durationMs: 3000 } },
+      { phase: 'pending', result: null },
+      { phase: 'pending', result: null },
+    ],
+  }
+  assert.equal(estimateRemainingSeconds(audit, now), 4)
+  assert.equal(estimateRemainingSeconds({ ...audit, probes: [{ phase: 'pending', result: null }] }, now), null)
 })

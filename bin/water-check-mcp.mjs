@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs'
 import readline from 'node:readline'
 import { analyzeAuditJob, buildAuditProbeItems, executeAuditJob } from '../src/core/audit.mjs'
 import { analyzeFingerprintJob, buildFingerprintProbeItems, executeFingerprintJob } from '../src/core/fingerprint.mjs'
+import { estimateRemainingSeconds, formatDuration } from '../src/core/format.mjs'
 import { defaultSleep } from '../src/core/jobs.mjs'
 import { normalizeAuditOptions, normalizeFingerprintOptions, normalizeTtlOptions } from '../src/core/options.mjs'
 import { randomToken } from '../src/core/payload.mjs'
@@ -139,14 +140,15 @@ function hostOf(url) {
 }
 
 function progressCounts(job) {
+  const etaSeconds = estimateRemainingSeconds(job, Date.now())
   if (job.kind === 'ttl') {
     const items = Array.isArray(job.items) ? job.items : []
     const done = items.filter((item) => item.phase === 'done' || item.phase === 'error').length
-    return { done, total: items.length, label: 'TTL' }
+    return { done, total: items.length, label: 'TTL', etaSeconds }
   }
   const probes = Array.isArray(job.probes) ? job.probes : []
   const done = probes.filter((probe) => probe.phase === 'done' || probe.phase === 'error').length
-  return { done, total: probes.length, label: job.kind === 'fingerprint' ? '指纹' : '审计' }
+  return { done, total: probes.length, label: job.kind === 'fingerprint' ? '指纹' : '审计', etaSeconds }
 }
 
 function createProgressReporter(progressToken) {
@@ -167,7 +169,7 @@ function createProgressReporter(progressToken) {
         progressToken,
         progress: counts.done,
         total: counts.total,
-        message: `${counts.label} ${counts.done}/${counts.total}`,
+        message: `${counts.label} ${counts.done}/${counts.total}${counts.etaSeconds === null ? '' : ` · 预计剩余 ${formatDuration(counts.etaSeconds)}`}`,
       },
     })
   }

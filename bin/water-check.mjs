@@ -9,7 +9,7 @@
 import { writeFile } from 'node:fs/promises'
 import { analyzeAuditJob, buildAuditProbeItems, executeAuditJob } from '../src/core/audit.mjs'
 import { analyzeFingerprintJob, buildFingerprintProbeItems, executeFingerprintJob } from '../src/core/fingerprint.mjs'
-import { formatDuration, formatTime, formatTokens } from '../src/core/format.mjs'
+import { estimateRemainingSeconds, formatDuration, formatTime, formatTokens } from '../src/core/format.mjs'
 import { defaultSleep } from '../src/core/jobs.mjs'
 import { normalizeAuditOptions, normalizeFingerprintOptions, normalizeTtlOptions } from '../src/core/options.mjs'
 import { randomToken } from '../src/core/payload.mjs'
@@ -220,7 +220,9 @@ function createAnnouncer() {
           const key = `${item.key}:${count}`
           if (!waitSeen.has(key)) {
             waitSeen.add(key)
-            log(`[${item.label}] 等待到 ${formatTime(item.probeAt)} 复测（约 ${formatDuration(Math.max(0, (item.probeAt - Date.now()) / 1000))} 后）`)
+            const eta = estimateRemainingSeconds(job, Date.now())
+            const etaText = eta === null ? '' : `，整体预计剩余 ${formatDuration(eta)}`
+            log(`[${item.label}] 等待到 ${formatTime(item.probeAt)} 复测（约 ${formatDuration(Math.max(0, (item.probeAt - Date.now()) / 1000))} 后${etaText}）`)
           }
         }
         if (item.phase === 'error' && item.error && !doneSeen.has(`${item.key}:error`)) {

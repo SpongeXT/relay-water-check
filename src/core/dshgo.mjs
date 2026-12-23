@@ -10,7 +10,7 @@
  */
 
 import { buildCatalog, firstRoute, resolveEfforts } from './catalog.mjs'
-import { formatTime } from './format.mjs'
+import { estimateRemainingSeconds, formatDuration, formatTime } from './format.mjs'
 import { pickReasoningEffort } from './options.mjs'
 
 export const PANEL_ID = 'water-check'
@@ -255,10 +255,12 @@ export function buildSnapshot(manager, state) {
     running = true
     const counts = jobProgress(active)
     const kind = kindName(active.kind)
-    statusLine = `运行中 · ${kind} ${counts.text} · ${active.providerName} / ${active.modelName}`
+    const eta = estimateRemainingSeconds(active, Date.now())
+    const etaText = eta === null ? '' : ` · 预计剩余 ${formatDuration(eta)}`
+    statusLine = `运行中 · ${kind} ${counts.text}${etaText} · ${active.providerName} / ${active.modelName}`
     headline = '正在检测…'
     progress = counts.percent
-    progressText = `${kind} ${counts.text}`
+    progressText = `${kind} ${counts.text}${etaText}`
   } else if (selected !== null) {
     const kind = kindName(selected.kind)
     statusLine = `${kind} · ${statusLabel(selected.status)} · ${selected.providerName} / ${selected.modelName}`

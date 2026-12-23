@@ -8,7 +8,7 @@
  */
 
 import * as React from 'react'
-import { formatDuration, formatPercent, formatRatio, formatTime, formatTokens } from './core/format.mjs'
+import { estimateRemainingSeconds, formatDuration, formatPercent, formatRatio, formatTime, formatTokens } from './core/format.mjs'
 
 const h = React.createElement
 const PANEL_ID = 'water-check'
@@ -192,6 +192,18 @@ function ttlItemState(item, now) {
   if (!last) return { text: '无结果', tone: 'muted' }
   if (!last.ok) return { text: `失败：${last.error?.message ?? '未知错误'}`, tone: 'bad' }
   return last.hit ? { text: '命中', tone: 'good' } : { text: '未命中', tone: 'bad' }
+}
+
+/**
+ * Render the estimated remaining time for a running job.
+ * @param job - job record.
+ * @param now - current epoch ms.
+ * @returns hint element or null.
+ */
+function etaHint(job, now) {
+  if (job.status !== 'running') return null
+  const eta = estimateRemainingSeconds(job, now)
+  return eta === null ? null : h('div', { className: 'dsh-wc-detail' }, `预计剩余：${formatDuration(eta)}`)
 }
 
 /**
@@ -924,6 +936,7 @@ function TtlTab({ state, controller, now }) {
             })),
           ),
         ),
+        etaHint(job, now),
         job.items.some((item) => item.kind === 'renewal' && item.probes.length > 0) ? h('div', { className: 'dsh-wc-detail' },
           job.items.find((item) => item.kind === 'renewal').probes.map((probe, index) => `第 ${index + 1} 次探测（${formatDuration(probe.plannedSeconds)}）：${probe.ok ? (probe.hit ? '命中' : '未命中') : `失败 ${probe.error?.message ?? ''}`}`).join('；'),
         ) : null,
@@ -1007,7 +1020,7 @@ function AuditResultCard({ job }) {
   )
 }
 
-function AuditTab({ state, controller }) {
+function AuditTab({ state, controller, now }) {
   const provider = controller.selectedProvider()
   const model = controller.selectedModel()
   const job = state.activeAudit
@@ -1115,6 +1128,7 @@ function AuditTab({ state, controller }) {
             })),
           ),
         ),
+        etaHint(job, now),
       ),
       h(AuditResultCard, { job }),
     ),
@@ -1195,7 +1209,7 @@ function FingerprintResultCard({ job }) {
   )
 }
 
-function FingerprintTab({ state, controller }) {
+function FingerprintTab({ state, controller, now }) {
   const provider = controller.selectedProvider()
   const model = controller.selectedModel()
   const job = state.activeFingerprint
@@ -1282,6 +1296,7 @@ function FingerprintTab({ state, controller }) {
             })),
           ),
         ),
+        etaHint(job, now),
       ),
       h(FingerprintResultCard, { job }),
     ),
@@ -1391,8 +1406,8 @@ function PanelPage({ controller }) {
         onClick: () => controller.setTab(id),
       }, label))),
       state.tab === 'ttl' ? h(TtlTab, { state, controller, now }) : null,
-      state.tab === 'audit' ? h(AuditTab, { state, controller }) : null,
-      state.tab === 'fingerprint' ? h(FingerprintTab, { state, controller }) : null,
+      state.tab === 'audit' ? h(AuditTab, { state, controller, now }) : null,
+      state.tab === 'fingerprint' ? h(FingerprintTab, { state, controller, now }) : null,
       state.tab === 'history' ? h(HistoryTab, { state, controller }) : null,
       h('div', { className: 'dsh-wc-footer' },
         '注意：所有探针都会发送真实计费请求。TTL 探测会按时间点并行等待（各时间点独立前缀），请保持 DSH 运行；宿主重启后未完成任务会从待执行项继续。缓存结论受上游负载/淘汰策略影响，属于实测观察。',
