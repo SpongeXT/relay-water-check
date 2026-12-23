@@ -901,7 +901,7 @@ export function attachDshGo(ctx, manager) {
     if (catalogPromise !== null && !force) return catalogPromise
     const seq = ++catalogSeq
     catalog.loading = true
-    catalogPromise = (async () => {
+    const promise = (async () => {
       try {
         const providers = await buildCatalog(ctx)
         if (seq !== catalogSeq) return catalog
@@ -926,7 +926,12 @@ export function attachDshGo(ctx, manager) {
       publishAll()
       return catalog
     })()
-    return catalogPromise
+    catalogPromise = promise
+    const clear = () => {
+      if (catalogPromise === promise) catalogPromise = null
+    }
+    void promise.then(clear, clear)
+    return promise
   }
 
   if (typeof dshGo.strip === 'function') {
@@ -1067,14 +1072,23 @@ export function attachDshGo(ctx, manager) {
       if (job.status === 'running') return { toast: zh ? '运行中请先取消' : 'Cancel before deleting' }
       if (state.selectedJobId === id) state.selectedJobId = null
       state.errorNotice = ''
-      void manager.deleteJob(id).catch((error) => {
-        logger?.warn?.('water-check: dsh-go delete failed', error)
-        state.errorNotice = error instanceof Error ? error.message : String(error)
-        publishScope(scope)
-        requestRefresh(scope)
-      })
-      publishScope(scope)
-      return { toast: zh ? '已删除' : 'Deleted', refresh: true }
+      return {
+        pending: { label: zh ? '正在删除' : 'Deleting', timeoutMs: 10_000 },
+        result: async () => {
+          try {
+            await manager.deleteJob(id)
+            publishScope(scope)
+            requestRefresh(scope)
+            return { toast: zh ? '已删除' : 'Deleted', refresh: true }
+          } catch (error) {
+            logger?.warn?.('water-check: dsh-go delete failed', error)
+            state.errorNotice = error instanceof Error ? error.message : String(error)
+            publishScope(scope)
+            requestRefresh(scope)
+            return { toast: zh ? '删除失败' : 'Delete failed', refresh: true }
+          }
+        },
+      }
     },
     refresh: (scope, event) => {
       const zh = isChinese(event?.locale)

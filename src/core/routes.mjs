@@ -120,6 +120,15 @@ async function handleGet(ctx, manager, req, res) {
  * @param req - incoming request.
  * @param res - outgoing response.
  */
+async function listModelsFor(llm, provider, code, label) {
+  try {
+    const models = await llm.listModels(provider)
+    return Array.isArray(models) ? models : []
+  } catch (error) {
+    throw new HttpError(400, code, `无法读取${label} ${provider} 的模型列表：${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 async function handleStart(ctx, manager, req, res) {
   if (!guard(ctx, req, res, 'POST', { requireHeader: true })) return
   try {
@@ -136,12 +145,23 @@ async function handleStart(ctx, manager, req, res) {
     const providers = ctx.llm.listProviders()
     const providerEntry = providers.find((entry) => entry.id === provider)
     if (providerEntry === undefined) throw new HttpError(400, 'UNKNOWN_PROVIDER', `未找到渠道 ${provider}`)
+    const models = await listModelsFor(ctx.llm, provider, 'UNKNOWN_MODEL', '渠道')
+    if (!models.some((entry) => entry.id === model)) {
+      throw new HttpError(400, 'UNKNOWN_MODEL', `渠道 ${provider} 下未找到模型 ${model}`)
+    }
 
     const reference = body.options?.reference
     if (reference !== null && reference !== undefined) {
       const refProvider = typeof reference.provider === 'string' ? reference.provider.trim() : ''
+      const refModel = typeof reference.model === 'string' ? reference.model.trim() : ''
       if (refProvider.length > 0 && !providers.some((entry) => entry.id === refProvider)) {
         throw new HttpError(400, 'UNKNOWN_REFERENCE', `未找到参考渠道 ${refProvider}`)
+      }
+      if (refProvider.length > 0 && refModel.length > 0) {
+        const refModels = await listModelsFor(ctx.llm, refProvider, 'UNKNOWN_REFERENCE', '参考渠道')
+        if (!refModels.some((entry) => entry.id === refModel)) {
+          throw new HttpError(400, 'UNKNOWN_REFERENCE', `参考渠道 ${refProvider} 下未找到模型 ${refModel}`)
+        }
       }
     }
 

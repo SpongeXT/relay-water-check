@@ -298,8 +298,11 @@ test('dsh-go panel view, snapshot, strip, and actions run through a fake bridge'
     assert.equal(cancelEffect.toast, '没有运行中的任务')
 
     const deleteEffect = panelConfig.actions.deleteJob(scope, { locale: 'zh-CN', value: { id: job.id } })
-    assert.equal(deleteEffect.refresh, true)
-    assert.ok(await waitFor(() => manager.get(job.id) === undefined))
+    assert.equal(typeof deleteEffect.result, 'function')
+    const deleteResult = await deleteEffect.result()
+    assert.equal(deleteResult.refresh, true)
+    assert.equal(deleteResult.toast, '已删除')
+    assert.equal(manager.get(job.id), undefined)
     assert.equal(manager.list().length, 0)
 
     const refreshBefore = refreshes.length

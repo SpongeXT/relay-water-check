@@ -12,6 +12,7 @@ import { estimateRemainingSeconds } from '../src/core/format.mjs'
 import { callModel } from '../src/core/probe-call.mjs'
 import { executeTtlJob, inferTtlSummary, isCacheHit } from '../src/core/ttl.mjs'
 import { JobManager } from '../src/core/jobs.mjs'
+import { guard, isLoopbackRequest } from '../src/core/http.mjs'
 import { createClock, createFakeLlm, makeTtlJob } from './helpers.mjs'
 
 test('options: defaults and validation', () => {
@@ -275,6 +276,30 @@ test('jobs: ignores a job store with an unsupported version', async () => {
   await manager.load()
   assert.deepEqual(manager.list(), [])
   assert.ok(warnings.some((line) => line.includes('unsupported version')))
+})
+
+test('http: guard rejects unauthorized requests before method checks and detects proxy headers', () => {
+  const makeReq = (overrides = {}) => ({
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:1234' },
+    ...overrides,
+  })
+  const makeRes = () => {
+    const res = { statusCode: 0, body: null }
+    res.writeHead = (status) => { res.statusCode = status }
+    res.end = (text) => { res.body = text }
+    return res
+  }
+  assert.equal(isLoopbackRequest(makeReq()), true)
+  for (const header of ['forwarded', 'x-real-ip', 'x-forwarded-for', 'cf-connecting-ip']) {
+    assert.equal(isLoopbackRequest(makeReq({ headers: { host: '127.0.0.1:1234', [header]: '1.2.3.4' } })), false)
+  }
+  const wrongMethod = makeRes()
+  assert.equal(guard({}, makeReq({ method: 'GET', headers: { host: '127.0.0.1:1234', 'x-forwarded-for': '1.2.3.4' } }), wrongMethod, 'POST'), false)
+  assert.equal(wrongMethod.statusCode, 403)
+  const allowed = makeRes()
+  assert.equal(guard({}, makeReq({ headers: { host: '127.0.0.1:1234', 'x-dsh-water-check': '1' } }), allowed, 'POST', { requireHeader: true }), true)
 })
 
 test('eta: estimates remaining time for TTL and sequential probe jobs', () => {

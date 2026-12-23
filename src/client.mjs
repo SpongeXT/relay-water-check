@@ -144,18 +144,40 @@ function saveStored(storage, state) {
 }
 
 /**
- * Parse a comma/space separated integer list for display counts and payloads.
+ * Parse a comma/space separated integer list; throws on non-integers so the
+ * client rejects the same inputs the server does.
  * @param text - raw input.
- * @returns integer array; non-integers are dropped.
+ * @param label - field label for the error message.
+ * @returns integer array.
  */
-function parseIntList(text) {
+function parseIntList(text, label = '数字列表') {
   if (Array.isArray(text)) return text
-  return String(text ?? '')
+  const parts = String(text ?? '')
     .split(/[\s,，;；]+/u)
     .map((part) => part.trim())
     .filter((part) => part.length > 0)
-    .map((part) => Number(part))
-    .filter((value) => Number.isFinite(value) && Number.isInteger(value))
+  const values = []
+  for (const part of parts) {
+    const value = Number(part)
+    if (!Number.isFinite(value) || !Number.isInteger(value)) {
+      throw new Error(`${label} 只能包含整数`)
+    }
+    values.push(value)
+  }
+  return values
+}
+
+/**
+ * Lenient variant for render-time previews: invalid input yields an empty list.
+ * @param text - raw input.
+ * @returns integer array or empty list.
+ */
+function tryParseIntList(text) {
+  try {
+    return parseIntList(text)
+  } catch {
+    return []
+  }
 }
 
 /**
@@ -485,12 +507,12 @@ export function createController(options = {}) {
       model: modelId,
       reasoning: state.reasoning || undefined,
       options: {
-        points: parseIntList(form.pointsText),
+        points: parseIntList(form.pointsText, '复测时间点'),
         payloadChars: Number(form.payloadChars),
         baseline: form.baseline === true,
         baselineDelay: 5,
         renewal: form.renewal === true,
-        renewalProbes: parseIntList(form.renewalProbesText),
+        renewalProbes: parseIntList(form.renewalProbesText, '续期探测时间点'),
         maxTokens: 32,
         timeout: Number(form.timeout),
       },
@@ -511,7 +533,7 @@ export function createController(options = {}) {
       reasoning: state.reasoning || undefined,
       options: {
         inputTypes: Array.isArray(form.types) ? form.types : [],
-        sizes: parseIntList(form.sizesText),
+        sizes: parseIntList(form.sizesText, '文本长度'),
         includeOutput: form.includeOutput === true,
         includeCache: form.includeCache === true,
         maxTokens: 16,
@@ -865,8 +887,8 @@ function TtlTab({ state, controller, now }) {
   const job = state.activeTtl
   const running = job?.status === 'running'
   const form = state.ttlForm
-  const points = parseIntList(form.pointsText)
-  const renewalProbes = parseIntList(form.renewalProbesText)
+  const points = tryParseIntList(form.pointsText)
+  const renewalProbes = tryParseIntList(form.renewalProbesText)
   const requestCount = (form.baseline ? 2 : 0) + points.length * 2 + (form.renewal ? 3 : 0)
   const waitSeconds = Math.max(
     form.baseline ? 5 : 0,
@@ -1028,7 +1050,7 @@ function AuditTab({ state, controller, now }) {
   const form = state.auditForm
   const providers = state.catalog?.providers ?? []
   const referenceProvider = providers.find((entry) => entry.id === form.referenceProvider) ?? null
-  const sizes = parseIntList(form.sizesText)
+  const sizes = tryParseIntList(form.sizesText)
   const inputProbeCount = (Array.isArray(form.types) ? form.types.length : 0) * sizes.length
   const ownProbes = inputProbeCount + (form.includeOutput ? 2 : 0) + (form.includeCache ? 2 : 0)
   const hasReference = typeof form.referenceProvider === 'string' && form.referenceProvider.length > 0 && typeof form.referenceModel === 'string' && form.referenceModel.length > 0

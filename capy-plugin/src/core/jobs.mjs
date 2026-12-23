@@ -424,7 +424,7 @@ export class JobManager {
       if (!this.storePath) return
       const payload = JSON.stringify({ version: STORE_VERSION, savedAt: this.now(), jobs: this.jobs }, null, 2)
       await mkdir(path.dirname(this.storePath), { recursive: true })
-      const temp = `${this.storePath}.${process.pid}.tmp`
+      const temp = `${this.storePath}.${process.pid}.${randomToken(4)}.tmp`
       await writeFile(temp, payload, 'utf8')
       await rename(temp, this.storePath)
     }).catch((error) => {

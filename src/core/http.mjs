@@ -63,6 +63,8 @@ function isLoopbackHostname(hostname) {
 function isProxiedRequest(request) {
   return request.headers['cf-connecting-ip'] !== undefined
     || request.headers['x-forwarded-for'] !== undefined
+    || request.headers['forwarded'] !== undefined
+    || request.headers['x-real-ip'] !== undefined
 }
 
 /**
@@ -117,12 +119,12 @@ export function isAllowedRequest(ctx, request) {
  * @returns true when the handler may continue.
  */
 export function guard(ctx, request, response, method, options = {}) {
-  if (request.method !== method) {
-    writeJson(response, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: `需要 ${method}` } })
-    return false
-  }
   if (!isAllowedRequest(ctx, request)) {
     writeJson(response, 403, { ok: false, error: { code: 'FORBIDDEN', message: '只允许本机同源页面访问' } })
+    return false
+  }
+  if (request.method !== method) {
+    writeJson(response, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: `需要 ${method}` } })
     return false
   }
   if (options.requireHeader === true && request.headers['x-dsh-water-check'] !== '1') {

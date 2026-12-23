@@ -96,6 +96,19 @@ test('host plugin: routes work end-to-end with a fake llm and store', async () =
     assert.equal(badOption.status, 400)
     assert.equal(badOption.body.error.code, 'INVALID_OPTION')
 
+    const badModel = await postJson('/api/dsh-water-check/start', { kind: 'ttl', provider: 'p', model: 'nope' })
+    assert.equal(badModel.status, 400)
+    assert.equal(badModel.body.error.code, 'UNKNOWN_MODEL')
+
+    const badReference = await postJson('/api/dsh-water-check/start', {
+      kind: 'audit',
+      provider: 'p',
+      model: 'm',
+      options: { reference: { provider: 'p', model: 'nope' } },
+    })
+    assert.equal(badReference.status, 400)
+    assert.equal(badReference.body.error.code, 'UNKNOWN_REFERENCE')
+
     const started = await postJson('/api/dsh-water-check/start', {
       kind: 'ttl',
       provider: 'p',

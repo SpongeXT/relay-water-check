@@ -6,7 +6,17 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build } from 'esbuild'
+
+let build
+try {
+  ({ build } = await import('esbuild'))
+} catch (error) {
+  if (error?.code === 'ERR_MODULE_NOT_FOUND' || error?.code === 'MODULE_NOT_FOUND') {
+    console.warn('esbuild is not installed; skipping lib/client.js build (run npm install to rebuild)')
+    process.exit(0)
+  }
+  throw error
+}
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
