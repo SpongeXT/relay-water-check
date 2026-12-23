@@ -1,4 +1,6 @@
-# dsh-water-check · 中转站水分检测
+# relay-water-check · 中转站水分检测
+
+> 包名 / DSH 插件标识：`dsh-water-check`；仓库名：`relay-water-check`。
 
 实测两件中转站最容易掺水的事：
 
@@ -13,25 +15,42 @@
 
 > 边界：只走 OAuth/订阅登录、不暴露 `baseURL + API key` 的托管通道（如 ChatGPT 订阅登录的 Codex）没有可测端点；只要能拿到兼容端点与密钥就能测。
 
+## 快速开始：克隆后装到自己的客户端
+
+```bash
+git clone https://github.com/SpongeXT/relay-water-check.git
+cd relay-water-check
+```
+
+运行时不需要 `npm install`（`lib/client.js` 已构建并提交，CLI / MCP / DSH 插件都无运行时依赖；只有修改 `src/` 后重新构建才需要 `npm install`）。下面把 `/绝对路径/relay-water-check` 换成你的克隆目录。
+
+| 客户端 | 安装方式 |
+|---|---|
+| **DSH 桌面版** | 打开 DSH 插件管理器 → 从本地目录安装 → 选择克隆目录 |
+| **DSH Web** | `dsh plugin --profile web add "link:/绝对路径/relay-water-check"`，重启 DSH |
+| **DSH Go** | 在 App 终端或电脑终端执行 `dsh plugin --profile web add /绝对路径/relay-water-check`，重启引擎 |
+| **Codex** | 在 `~/.codex/config.toml` 添加 MCP 配置，指向 `bin/water-check-mcp.mjs`（见下） |
+| **Antigravity** | 在 `~/.gemini/config/mcp_config.json` 添加 MCP 配置，指向 `bin/water-check-mcp.mjs`（见下） |
+| **Claude Code** | `claude mcp add water-check --env WATER_CHECK_API_KEY=sk-xxx -- node /绝对路径/relay-water-check/bin/water-check-mcp.mjs` |
+| **任意终端** | `node bin/water-check.mjs --help`（无需安装） |
+
 ## 安装到 DSH
 
-把本仓库克隆或下载到本地后：
-
-- **桌面版（desktop）**：打开 DSH 的插件管理器，选择从本地目录安装并指向本目录（`desktop` profile 由桌面应用独占管理，CLI 无法直接操作）。
+- **桌面版（desktop）**：打开 DSH 的插件管理器，选择从本地目录安装并指向克隆目录（`desktop` profile 由桌面应用独占管理，CLI 无法直接操作）。
 - **Web 版（web）**：用 DSH 自带的 CLI 安装，装完重启 DSH：
 
 ```bash
-dsh plugin --profile web add "link:C:/path/to/dsh-water-check"
+dsh plugin --profile web add "link:/绝对路径/relay-water-check"
 ```
 
 然后打开左侧栏 **水分检测** 或输入框右下角的 **水分检测** 按钮。页面支持切换渠道/模型、选择思考档位（默认自动，优先 `off`）、查看实时进度与历史记录、复制文本报告。
 
 ## 安装到 DSH Go（原生界面）
 
-在 DSH Go 的本机引擎终端（或电脑上的 DSH 终端）里把本目录装进 App 使用的 `web` profile，装完重启引擎：
+在 DSH Go 的本机引擎终端（或电脑上的 DSH 终端）里把克隆目录装进 App 使用的 `web` profile，装完重启引擎：
 
 ```sh
-dsh plugin --profile web add "link:/绝对路径/dsh-water-check"
+dsh plugin --profile web add "link:/绝对路径/relay-water-check"
 ```
 
 之后输入框上方会出现「水分检测」状态条，点开是原生面板：选择渠道/模型，发起缓存寿命 TTL 或计费审计，查看进度、历史与报告，复制或删除记录。高级参数（参考渠道、超时、载荷长度等）仍可通过网页版或 CLI 使用；网页界面在网页版继续照旧显示。
@@ -45,9 +64,15 @@ Codex 和 Antigravity 没有自定义网页面板接口，通过 MCP 工具接�
 ```toml
 [mcp_servers.water_check]
 command = "node"
-args = ["C:/path/to/dsh-water-check/bin/water-check-mcp.mjs"]
+args = ["/绝对路径/relay-water-check/bin/water-check-mcp.mjs"]
 env = { WATER_CHECK_API_KEY = "sk-xxx", WATER_CHECK_BASE_URL = "https://relay.example.com/v1", WATER_CHECK_MODEL = "deepseek-v4.1-flash" }
 tool_timeout_sec = 1800
+```
+
+也可以命令行注册：
+
+```bash
+codex mcp add water_check --env WATER_CHECK_API_KEY=sk-xxx --env WATER_CHECK_BASE_URL=https://relay.example.com/v1 --env WATER_CHECK_MODEL=deepseek-v4.1-flash -- node /绝对路径/relay-water-check/bin/water-check-mcp.mjs
 ```
 
 **Antigravity**（`~/.gemini/config/mcp_config.json`，或工作区 `.agents/mcp_config.json`）：
@@ -57,7 +82,7 @@ tool_timeout_sec = 1800
   "mcpServers": {
     "water-check": {
       "command": "node",
-      "args": ["C:/path/to/dsh-water-check/bin/water-check-mcp.mjs"],
+      "args": ["/绝对路径/relay-water-check/bin/water-check-mcp.mjs"],
       "env": {
         "WATER_CHECK_API_KEY": "sk-xxx",
         "WATER_CHECK_BASE_URL": "https://relay.example.com/v1",
@@ -67,6 +92,12 @@ tool_timeout_sec = 1800
     }
   }
 }
+```
+
+也可以命令行注册：
+
+```bash
+agy mcp add -e WATER_CHECK_API_KEY=sk-xxx -e WATER_CHECK_BASE_URL=https://relay.example.com/v1 -e WATER_CHECK_MODEL=deepseek-v4.1-flash water-check -- node /绝对路径/relay-water-check/bin/water-check-mcp.mjs
 ```
 
 配置后在对话里让 agent 调用 `water_check_ttl` 或 `water_check_audit` 即可；也可以在工具参数里临时传 `baseUrl` / `model` / `protocol` / `apiKeyEnv` 覆盖环境变量。TTL 默认会真实等待约 21 分钟，记得把客户端工具超时调大（上面示例为 30 分钟）或传更短的 `points`。API Key 只从环境变量读取，不会出现在工具参数或输出里。
