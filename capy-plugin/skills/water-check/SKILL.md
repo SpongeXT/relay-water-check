@@ -15,7 +15,11 @@ Use the `water-check` MCP server (tools are prefixed `water-check__`) to test a 
 
 ## Configuration
 
-The server reads `WATER_CHECK_API_KEY`, `WATER_CHECK_BASE_URL`, and `WATER_CHECK_MODEL` from its environment (set them under the plugin's Keys). Each tool call can override `baseUrl`, `model`, `protocol` (`openai-completions` | `openai-responses` | `anthropic-messages`), and `apiKeyEnv`. API keys are never echoed in tool output.
+The server reads `WATER_CHECK_API_KEY` and `WATER_CHECK_BASE_URL` from its environment (set them under the MCP server's Variables in Settings → MCP & plugins, or pass `baseUrl` / `apiKeyEnv` per call). The model defaults to `WATER_CHECK_MODEL`; when the person asks about the model this thread is using, pass the current thread's model id as `model` automatically — it is the id in the system context line `It runs on <provider/model>`. Do not ask the person to type it. Each tool call can also override `protocol` (`openai-completions` | `openai-responses` | `anthropic-messages`). API keys are never echoed in tool output.
+
+## Current model
+
+The plugin cannot read Capy's own model endpoint or API key, so it cannot fingerprint a model Capy hosts. It can only probe a relay the person configures. When the person asks which model this thread uses, answer from the thread's model metadata (the system context line `It runs on <provider/model>`); the plugin's UI panel shows the same declared model.
 
 ## How to report results
 

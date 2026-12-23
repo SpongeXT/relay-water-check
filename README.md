@@ -136,11 +136,12 @@ agy mcp add -e WATER_CHECK_API_KEY=sk-xxx -e WATER_CHECK_BASE_URL=https://relay.
 
 ## 在 Capy 中使用（插件）
 
-仓库里的 `capy-plugin/` 是一个 Capy 插件目录（Agent Plugins 1.1.0 布局）：`plugin.json` + `mcp.json` 把 `bin/water-check-mcp.mjs` 注册为 STDIO MCP 服务，`skills/water-check/SKILL.md` 告诉 Capy 何时调用三个工具。
+仓库里的 `capy-plugin/` 是一个 Capy 插件目录（Agent Plugins 1.1.0 布局）：`plugin.json` + `mcp.json` 把 `bin/water-check-mcp.mjs` 注册为 STDIO MCP 服务，`skills/water-check/SKILL.md` 告诉 Capy 何时调用三个工具，`ui.tsx` 提供一个「当前模型」面板（自动读取当前线程的模型，不需要任何 Key）。
 
 - **从 GitHub 安装**：Settings → MCP & plugins → Add your own → GitHub repository，粘贴 `https://github.com/SpongeXT/relay-water-check/tree/main/capy-plugin`（或直接打开 `https://capy.ai/settings/mcp?github=https://github.com/SpongeXT/relay-water-check/tree/main/capy-plugin`）。
-- **Keys**：安装时填写 `WATER_CHECK_API_KEY`、`WATER_CHECK_BASE_URL`、`WATER_CHECK_MODEL`；密钥只保存在 Capy，不会出现在工具输出里。
-- **运行位置**：STDIO MCP 服务在 Capy 云机器上运行，所以要在云机器线程里调用这些工具；配对设备上的线程只能使用远程 MCP 服务。
+- **当前模型**：安装后线程侧边栏会出现「当前模型」标签页，自动显示当前线程的模型和推理强度，不需要填写任何 Key。这是 Capy 线程记录的声明模型；插件无法读取 Capy 的模型端点或 API Key，所以不能探测 Capy 自己托管的模型。
+- **探测中转站**：如果要调用 TTL / 审计 / 指纹工具，在 Settings → MCP & plugins → water-check 服务的 Variables 里设置 `WATER_CHECK_API_KEY` 和 `WATER_CHECK_BASE_URL`（可选 `WATER_CHECK_MODEL`）；模型名也可以由 agent 从当前线程自动传入。密钥只保存在 Capy，不会出现在工具输出里。
+- **运行位置**：STDIO MCP 服务在 Capy 云机器上运行，所以要在云机器线程里调用这些工具；配对设备上的线程只能使用远程 MCP 服务和 UI 面板。
 - **同步源码**：`capy-plugin/` 里的 `bin/` 与 `src/` 是仓库源码的快照，改完 `src/` 后执行 `npm run sync:capy` 重新复制并同步版本号。
 
 ## 通用 CLI
