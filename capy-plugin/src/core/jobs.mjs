@@ -214,6 +214,7 @@ export class JobManager {
           : {
               includeIdentity: job.options?.includeIdentity,
               includeTokenizer: job.options?.includeTokenizer,
+              tokenizerSamples: job.options?.tokenizerSamples,
               reference: job.options?.reference ?? null,
             },
     }))

@@ -34,6 +34,7 @@ const FORM_KEYS = new Set([
   'includeCache',
   'includeIdentity',
   'includeTokenizer',
+  'tokenizerSamples',
 ])
 
 const AUDIT_TYPES = ['en', 'zh', 'code', 'json']
@@ -67,6 +68,7 @@ export function defaultFormState() {
     includeCache: true,
     includeIdentity: true,
     includeTokenizer: true,
+    tokenizerSamples: 3,
   }
 }
 
@@ -319,6 +321,7 @@ function coerceField(key, value) {
     return value === true || value === 'true'
   }
   if (key === 'inputTypes') return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
+  if (key === 'tokenizerSamples') return value === null || value === '' ? 3 : Number(value)
   if (key === 'claimedMultiplier') return value === null || value === '' ? NaN : Number(value)
   if (key === 'kind') return value === 'audit' || value === 'fingerprint' ? value : value === 'ttl' ? 'ttl' : String(value ?? 'ttl')
   return typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
@@ -372,6 +375,7 @@ async function startJob(ctx, manager, state, forcedKind) {
       : {
           includeIdentity: state.form.includeIdentity,
           includeTokenizer: state.form.includeTokenizer,
+          tokenizerSamples: state.form.tokenizerSamples,
         }
   return manager.start({
     kind,
@@ -543,6 +547,14 @@ export function buildPanelView(manager, state, catalog, caps) {
           type: 'toggle',
           label: loc('分词器校准探针', 'Tokenizer calibration', caps),
           bind: 'data.form.includeTokenizer',
+          onChange: 'field',
+        },
+        {
+          type: 'number',
+          label: loc('分词器样本数（1–5）', 'Tokenizer samples (1–5)', caps),
+          bind: 'data.form.tokenizerSamples',
+          min: 1,
+          max: 5,
           onChange: 'field',
         },
       )

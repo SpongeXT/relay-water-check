@@ -19,7 +19,7 @@ The server reads `WATER_CHECK_API_KEY` and `WATER_CHECK_BASE_URL` from its envir
 
 ## Current model
 
-The plugin cannot read Capy's own model endpoint or API key, so it cannot fingerprint a model Capy hosts. It can only probe a relay the person configures. When the person asks which model this thread uses, answer from the thread's model metadata (the system context line `It runs on <provider/model>`); the plugin's UI panel shows the same declared model.
+The plugin cannot read Capy's own model endpoint or API key, so it cannot fingerprint a model Capy hosts. It can only probe a relay the person configures. When the person asks which model this thread uses, answer from the thread's model metadata (the system context line `It runs on <provider/model>`); when UI plugins are enabled for the organization, the plugin's UI panel shows the same declared model.
 
 ## How to report results
 

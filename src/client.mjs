@@ -61,6 +61,7 @@ const DEFAULT_AUDIT_FORM = {
 const DEFAULT_FINGERPRINT_FORM = {
   includeIdentity: true,
   includeTokenizer: true,
+  tokenizerSamples: 3,
   timeout: 120,
   referenceProvider: '',
   referenceModel: '',
@@ -525,6 +526,7 @@ export function createController(options = {}) {
       options: {
         includeIdentity: form.includeIdentity === true,
         includeTokenizer: form.includeTokenizer === true,
+        tokenizerSamples: Number(form.tokenizerSamples) || 3,
         timeout: Number(form.timeout),
         reference: hasReference ? { provider: form.referenceProvider, model: form.referenceModel } : null,
       },
@@ -1122,7 +1124,15 @@ function FingerprintResultCard({ job }) {
   const severityTone = (severity) => (severity === 'critical' ? 'bad' : severity === 'warn' ? 'warn' : severity === 'ok' ? 'good' : 'muted')
   const severityLabel = { critical: '严重', warn: '可疑', info: '提示', ok: '正常' }
   const identityRows = summary.rows.filter((row) => row.kind === 'identity')
-  const tokenizerRow = summary.rows.find((row) => row.kind === 'tokenizer')
+  const tokenizer = summary.tokenizer ?? null
+  const tokenizerRatio = tokenizer === null ? null : (tokenizer.medianRatio ?? tokenizer.medianEstimateRatio ?? tokenizer.reference?.ratio ?? tokenizer.ratio ?? null)
+  const tokenizerHint = tokenizer?.medianRatio !== null && tokenizer?.medianRatio !== undefined
+    ? '目标 / 参考渠道（中位数）'
+    : tokenizer?.medianEstimateRatio !== null && tokenizer?.medianEstimateRatio !== undefined
+      ? '上报 / 期望（中位数）'
+      : tokenizer?.reference
+        ? '目标 / 参考渠道'
+        : '上报 / 期望'
   const envelope = summary.envelope ?? {}
   return h('div', { className: 'dsh-wc-card' },
     h('div', { className: 'dsh-wc-card-title' },
@@ -1142,8 +1152,8 @@ function FingerprintResultCard({ job }) {
       ),
       h('div', { className: 'dsh-wc-kpi' },
         h('span', { className: 'dsh-wc-kpi-label' }, '分词器对比'),
-        h('span', { className: 'dsh-wc-kpi-value' }, tokenizerRow?.reference ? formatRatio(tokenizerRow.reference.ratio) : tokenizerRow?.status === 'ok' ? formatRatio(tokenizerRow.ratio) : '—'),
-        h('span', { className: 'dsh-wc-hint' }, tokenizerRow?.reference ? '目标 / 参考渠道' : '上报 / 期望'),
+        h('span', { className: 'dsh-wc-kpi-value' }, tokenizerRatio === null ? '—' : formatRatio(tokenizerRatio)),
+        h('span', { className: 'dsh-wc-hint' }, tokenizerHint),
       ),
       h('div', { className: 'dsh-wc-kpi' },
         h('span', { className: 'dsh-wc-kpi-label' }, '请求 / 耗时'),
@@ -1170,10 +1180,12 @@ function FingerprintResultCard({ job }) {
         ))),
       ),
     ),
-    tokenizerRow === undefined ? null : h('div', { className: 'dsh-wc-detail' },
-      tokenizerRow.status === 'ok'
-        ? `分词器校准：${tokenizerRow.chars} 字符上报 ${formatTokens(tokenizerRow.reported.promptTotal)} token（期望约 ${formatTokens(tokenizerRow.estimate.expected)}）${tokenizerRow.reference ? `；参考渠道 ${formatTokens(tokenizerRow.reference.promptTotal)} token（比值 ${formatRatio(tokenizerRow.reference.ratio)}）` : ''}`
-        : `分词器校准：${tokenizerRow.status === 'no-usage' ? '无 usage' : `失败 ${tokenizerRow.error?.message ?? ''}`}`,
+    tokenizer === null ? null : h('div', { className: 'dsh-wc-detail' },
+      tokenizer.status === 'ok'
+        ? (Array.isArray(tokenizer.samples) && tokenizer.samples.length > 0
+          ? `分词器校准：${tokenizer.samples.length} 个样本${tokenizer.baseline?.status === 'ok' ? `（基线 ${formatTokens(tokenizer.baseline.reported.promptTotal)} token 已扣除）` : ''}；${tokenizer.medianRatio !== null && tokenizer.medianRatio !== undefined ? `目标/参考比值中位数 ${formatRatio(tokenizer.medianRatio)}${tokenizer.spread !== null && tokenizer.spread !== undefined ? `，样本波动 ${formatRatio(tokenizer.spread)}` : ''}` : `计数/期望中位数 ${formatRatio(tokenizer.medianEstimateRatio)}${tokenizer.spread !== null && tokenizer.spread !== undefined ? `，样本波动 ${formatRatio(tokenizer.spread)}` : ''}`}`
+          : `分词器校准：${tokenizer.chars} 字符上报 ${formatTokens(tokenizer.reported.promptTotal)} token（期望约 ${formatTokens(tokenizer.estimate.expected)}）${tokenizer.reference ? `；参考渠道 ${formatTokens(tokenizer.reference.promptTotal)} token（比值 ${formatRatio(tokenizer.reference.ratio)}）` : ''}`)
+        : `分词器校准：${tokenizer.status === 'no-usage' ? '无 usage' : '失败'}`,
     ),
     job.report ? h(ReportBlock, { text: job.report }) : null,
   )
@@ -1189,13 +1201,17 @@ function FingerprintTab({ state, controller }) {
   const referenceProvider = providers.find((entry) => entry.id === form.referenceProvider) ?? null
   const hasReference = typeof form.referenceProvider === 'string' && form.referenceProvider.length > 0
     && typeof form.referenceModel === 'string' && form.referenceModel.length > 0
-  const probeCount = (form.includeIdentity ? 2 : 0) + (form.includeTokenizer ? 1 : 0)
+  const tokenizerSamples = Number(form.tokenizerSamples) || 3
+  const probeCount = (form.includeIdentity ? 2 : 0) + (form.includeTokenizer ? tokenizerSamples + 1 : 0)
   return h(React.Fragment, null,
     h('div', { className: 'dsh-wc-card' },
       h('div', { className: 'dsh-wc-card-title' }, '模型指纹检测设置'),
       h('div', { className: 'dsh-wc-row' },
         h(Check, { checked: form.includeIdentity, disabled: running, label: '身份自述探针（模型名 / 开发方）', onChange: (value) => controller.setFingerprintForm({ includeIdentity: value }) }),
-        h(Check, { checked: form.includeTokenizer, disabled: running, label: '分词器校准探针（同一段文本对比 token 计数）', onChange: (value) => controller.setFingerprintForm({ includeTokenizer: value }) }),
+        h(Check, { checked: form.includeTokenizer, disabled: running, label: '分词器校准探针（多段文本对比 token 计数，含基线）', onChange: (value) => controller.setFingerprintForm({ includeTokenizer: value }) }),
+        h(Field, { label: '分词器样本数（1–5）' },
+          h('input', { className: 'dsh-wc-input', type: 'number', min: 1, max: 5, disabled: running || !form.includeTokenizer, value: form.tokenizerSamples, onChange: (event) => controller.setFingerprintForm({ tokenizerSamples: Number(event.target.value) }) }),
+        ),
         h(Field, { label: '单次超时（秒）' },
           h('input', { className: 'dsh-wc-input', type: 'number', min: 10, max: 300, disabled: running, value: form.timeout, onChange: (event) => controller.setFingerprintForm({ timeout: Number(event.target.value) }) }),
         ),
