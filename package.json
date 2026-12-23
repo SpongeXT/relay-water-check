@@ -1,6 +1,6 @@
 {
   "name": "dsh-water-check",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DeepSeek Harness plugin: measure relay prompt-cache lifetime (TTL) and audit token billing for inflated multipliers.",
   "license": "MIT",
   "type": "module",

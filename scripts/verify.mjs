@@ -22,6 +22,7 @@ for (const file of [
   'lib/index.js',
   'lib/client.js',
   'bin/water-check.mjs',
+  'bin/water-check-mcp.mjs',
   'locale/zh.json',
   'locale/en.json',
   'icon.svg',

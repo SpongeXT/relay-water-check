@@ -5,9 +5,10 @@
 1. **提示词缓存寿命（TTL）**：缓存到底能保存多久？每个时间点用独立随机前缀（预热 → 等待 → 复测一次），带基线命中校验与可选的滑动续期验证，最后给出「至少存活 ≥ X」或「存活在 A～B 之间」的区间结论。
 2. **计费水分与倍率**：中转站上报的 token 是不是真实消耗？多种内容类型 × 多档长度核对输入计数、检查输出计数与 `max_tokens`、检查缓存命中是否被重复计费；可接一条官方/可信「参考渠道」逐条对比同一段文本，并按你填写的标称倍率换算**等效倍率**。
 
-同一个引擎有两种用法：
+同一个引擎有几种用法：
 
-- **DSH 插件**（DeepSeek Harness）：侧栏「水分检测」页面 + 输入框按钮，走 `ctx.llm`，支持所有 DSH 已配置渠道；长任务后台运行、持久化、宿主重启后从待执行项继续。
+- **DSH 插件**（DeepSeek Harness）：官方桌面/Web 版提供侧栏「水分检测」页面 + 输入框按钮；DSH Go 提供输入框上方状态条 + 原生面板。走 `ctx.llm`，支持所有 DSH 已配置渠道；长任务后台运行、持久化、宿主重启后从待执行项继续。
+- **MCP 服务**（Codex / Antigravity 等支持 MCP 的客户端）：通过 stdio MCP 暴露 `water_check_ttl` 与 `water_check_audit` 工具，在对话里直接调用并显示报告。
 - **通用 CLI**（不依赖 DSH）：直接对任意 `baseURL + API Key + model` 发原始 HTTP，支持 `openai-completions`、`openai-responses`（Codex 类）、`anthropic-messages`（Claude Code 类）。Codex / Claude Code / Antigravity 以及任何暴露这三种协议的客户端/中转站都能用同一套检测。
 
 > 边界：只走 OAuth/订阅登录、不暴露 `baseURL + API key` 的托管通道（如 ChatGPT 订阅登录的 Codex）没有可测端点；只要能拿到兼容端点与密钥就能测。
@@ -34,6 +35,41 @@ dsh plugin --profile web add "link:/绝对路径/dsh-water-check"
 ```
 
 之后输入框上方会出现「水分检测」状态条，点开是原生面板：选择渠道/模型，发起缓存寿命 TTL 或计费审计，查看进度、历史与报告，复制或删除记录。高级参数（参考渠道、超时、载荷长度等）仍可通过网页版或 CLI 使用；网页界面在网页版继续照旧显示。
+
+## 在 Codex / Antigravity 中使用（MCP）
+
+Codex 和 Antigravity 没有自定义网页面板接口，通过 MCP 工具接入；界面就是它们自己的对话/工具调用卡片，工具返回完整文本报告。
+
+**Codex**（`~/.codex/config.toml`，或项目 `.codex/config.toml`）：
+
+```toml
+[mcp_servers.water_check]
+command = "node"
+args = ["C:/path/to/dsh-water-check/bin/water-check-mcp.mjs"]
+env = { WATER_CHECK_API_KEY = "sk-xxx", WATER_CHECK_BASE_URL = "https://relay.example.com/v1", WATER_CHECK_MODEL = "deepseek-v4.1-flash" }
+tool_timeout_sec = 1800
+```
+
+**Antigravity**（`~/.gemini/config/mcp_config.json`，或工作区 `.agents/mcp_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "water-check": {
+      "command": "node",
+      "args": ["C:/path/to/dsh-water-check/bin/water-check-mcp.mjs"],
+      "env": {
+        "WATER_CHECK_API_KEY": "sk-xxx",
+        "WATER_CHECK_BASE_URL": "https://relay.example.com/v1",
+        "WATER_CHECK_MODEL": "deepseek-v4.1-flash"
+      },
+      "timeoutSeconds": 1800
+    }
+  }
+}
+```
+
+配置后在对话里让 agent 调用 `water_check_ttl` 或 `water_check_audit` 即可；也可以在工具参数里临时传 `baseUrl` / `model` / `protocol` / `apiKeyEnv` 覆盖环境变量。TTL 默认会真实等待约 21 分钟，记得把客户端工具超时调大（上面示例为 30 分钟）或传更短的 `points`。API Key 只从环境变量读取，不会出现在工具参数或输出里。
 
 ## 通用 CLI
 
@@ -126,6 +162,7 @@ src/core/routes.mjs       Host 路由
 src/core/http.mjs         loopback 安全围栏
 src/standalone/transport.mjs 三种协议的原始 HTTP 适配
 bin/water-check.mjs       通用 CLI
+bin/water-check-mcp.mjs   Codex / Antigravity 等客户端用的 stdio MCP 服务
 test/                     单测与端到端测试
 ```
 
