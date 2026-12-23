@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "中转站水分检测",
+    "description": "实测中转站的提示词缓存寿命（TTL 区间）并审计 token 计费水分与等效倍率。",
+    "detail": "README.md"
+  }
+}

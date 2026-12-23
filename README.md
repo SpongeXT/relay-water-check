@@ -1,0 +1,122 @@
+# dsh-water-check · 中转站水分检测
+
+实测两件中转站最容易掺水的事：
+
+1. **提示词缓存寿命（TTL）**：缓存到底能保存多久？每个时间点用独立随机前缀（预热 → 等待 → 复测一次），带基线命中校验与可选的滑动续期验证，最后给出「至少存活 ≥ X」或「存活在 A～B 之间」的区间结论。
+2. **计费水分与倍率**：中转站上报的 token 是不是真实消耗？多种内容类型 × 多档长度核对输入计数、检查输出计数与 `max_tokens`、检查缓存命中是否被重复计费；可接一条官方/可信「参考渠道」逐条对比同一段文本，并按你填写的标称倍率换算**等效倍率**。
+
+同一个引擎有两种用法：
+
+- **DSH 插件**（DeepSeek Harness）：侧栏「水分检测」页面 + 输入框按钮，走 `ctx.llm`，支持所有 DSH 已配置渠道；长任务后台运行、持久化、宿主重启后从待执行项继续。
+- **通用 CLI**（不依赖 DSH）：直接对任意 `baseURL + API Key + model` 发原始 HTTP，支持 `openai-completions`、`openai-responses`（Codex 类）、`anthropic-messages`（Claude Code 类）。Codex / Claude Code / Antigravity 以及任何暴露这三种协议的客户端/中转站都能用同一套检测。
+
+> 边界：只走 OAuth/订阅登录、不暴露 `baseURL + API key` 的托管通道（如 ChatGPT 订阅登录的 Codex）没有可测端点；只要能拿到兼容端点与密钥就能测。
+
+## 安装到 DSH
+
+把本仓库克隆或下载到本地后：
+
+- **桌面版（desktop）**：打开 DSH 的插件管理器，选择从本地目录安装并指向本目录（`desktop` profile 由桌面应用独占管理，CLI 无法直接操作）。
+- **Web 版（web）**：用 DSH 自带的 CLI 安装，装完重启 DSH：
+
+```bash
+dsh plugin --profile web add "link:C:/path/to/dsh-water-check"
+```
+
+然后打开左侧栏 **水分检测** 或输入框右下角的 **水分检测** 按钮。页面支持切换渠道/模型、选择思考档位（默认自动，优先 `off`）、查看实时进度与历史记录、复制文本报告。
+
+## 通用 CLI
+
+需要 Node.js ≥ 22（使用内置 `fetch`），无运行时依赖：
+
+```bash
+# 1) 缓存寿命探测（OpenAI Chat Completions 协议）
+WATER_CHECK_API_KEY=sk-xxx node bin/water-check.mjs ttl \
+  --protocol openai-completions \
+  --base-url https://relay.example.com/v1 \
+  --model deepseek-v4.1-flash \
+  --points 60,300,900 --renewal
+
+# 2) 计费水分审计（Claude Code 类 Anthropic Messages 协议 + 官方参考渠道）
+WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs audit \
+  --protocol anthropic-messages \
+  --base-url https://relay.example.com \
+  --model claude-sonnet-4-5 \
+  --claimed-multiplier 1.5 \
+  --reference-base-url https://api.anthropic.com \
+  --reference-model claude-sonnet-4-5 \
+  --reference-api-key-env ANTHROPIC_API_KEY
+
+# 3) Codex 类 Responses 协议
+WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs audit \
+  --protocol openai-responses --base-url https://relay.example.com/v1 \
+  --model gpt-6.1-sol --sizes 400,2000,8000 --claimed-multiplier 1
+```
+
+完整参数：`node bin/water-check.mjs --help`。审计退出码：`0` 未见异常、`1` 可疑、`2` 检测到水分、`3` 无法判定、`4` 运行失败；加 `--json report.json` 可保存完整任务与结论。
+
+### 协议差异与注意点
+
+- **openai-completions**：读取 `prompt_tokens` / `completion_tokens`、`prompt_tokens_details.cached_tokens`（OpenAI 风格）或 `prompt_cache_hit_tokens`（DeepSeek 风格）；自动带 `stream_options.include_usage`，若中转 400 拒绝该参数会自动去掉重试一次；遇到 `max_tokens`/`max_completion_tokens` 兼容性报错也会重试。
+- **openai-responses**：`/responses`，读取 `response.completed` 的 `usage.input_tokens` / `input_tokens_details.cached_tokens`。
+- **anthropic-messages**：`/v1/messages`，`x-api-key` + `anthropic-version: 2023-06-01`，默认在单个文本块上带 `cache_control: { type: "ephemeral" }`（不带就永远不会缓存）；`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 三桶互斥。可用 `--no-anthropic-cache` 关闭。
+
+## 口径说明
+
+### 缓存寿命（TTL）
+
+- 每个时间点使用**独立随机前缀**（nonce + 长英文模板，默认 12,000 字符），顺序执行：预热 1 次 → 等到点 → 复测 1 次。因为各时间点前缀互不相同，早先的命中不会替后面的时间点续命，所以「最后一次命中」与「其后最早一次未命中」构成寿命区间。
+- **命中**：`cacheReadTokens > 0` 且（占本次 prompt ≥ 20% 或 ≥ 预热 prompt 的 50%）。
+- **基线校验**：预热后 5 秒复测；若不命中，结论为「未观察到缓存命中」，不会误报成「寿命很短」。
+- **滑动续期验证**（可选）：同一前缀在第 `a`、`b` 秒各探测一次。两次都命中 → 命中会续期（滑动窗口 ≥ `b − a`）；`a` 命中而 `b` 未命中 → 更像固定 TTL。
+- 局限：受上游负载、LRU 淘汰、路由到不同缓存节点影响；结论是实测观察，不是服务承诺。
+
+### 计费水分审计
+
+- **输入探针**：内容类型（英文 / 中文 / 代码 / JSON）× 长度（默认 400 / 2,000 / 8,000 字符），每个 prompt 带随机 nonce，避免缓存干扰。
+  - **物理上限** `hardMax = UTF-8 字节数 + 32`：子词/字节级分词器的内容 token 不可能超过字节数。超过即「确定注水」（critical）。
+  - **参考区间**：常见 BPE 分词器（DeepSeek / OpenAI / GLM）的宽区间。只有明显超出上限才标记「可疑」，不会把分词器差异当注水。
+  - **长度线性**：同内容类型最大与最小长度上报几乎相同（长度涨 2.5 倍而 token 不涨）→「计数与长度无关」，critical。
+  - **参考渠道对比**（最强）：选一条同模型官方/可信渠道，用完全相同文本逐条请求，算「目标 / 参考」比值。中位比 > 1.2 且多数探针 > 1.15× → critical。
+- **输出探针**：短回复（要求只回 `OK`）与数字列表（1–120）。检查 `max_tokens` 是否被忽略、上报输出 token 是否超过实际收到正文+思考的 UTF-8 字节上限（可能隐藏思考链或虚报输出）。若模型默认不下发思考内容，此条只标「可疑」，不单独定罪。
+- **缓存计费核对**：用同一长前缀预热后立即复测。若复测总 prompt（未缓存 + 缓存读 + 缓存写）比首次膨胀 > 1.3× 且缓存读显著 →「缓存命中重复计费」critical；未命中不指控，只提示无法核对。
+- **等效倍率**：`标称倍率 × 输入计费膨胀`。膨胀优先用参考渠道实测比值，没有参考渠道时用本地参考区间估算（标注 `heuristic`）。
+
+## 安全与成本
+
+- DSH 插件只开放 loopback 同源路由；POST 需要自定义头 `x-dsh-water-check: 1`，拒绝代理转发头与跨站请求。API Key 由宿主凭据系统解析，页面与报告不读取、不打印。
+- 所有探针都会发送**真实计费请求**。默认 TTL（基线 + 1/5/15 分钟）约 8 次请求，顺序等待约 21 分钟；默认审计约 16 次目标请求（配置参考渠道时再增加输入探针数量，不含缓存）。
+- 任务存于 `~/.dsh/dsh-water-check/jobs.json`（可用 `DSH_HOME` 覆盖），最多保留 20 条。
+
+## 开发与验证
+
+```bash
+npm install          # 仅 devDependency: esbuild
+npm run build        # src/client.mjs -> lib/client.js（DSH ModuleLoader bundle）
+npm test             # 构建 + node --test（核心逻辑、审计场景、宿主路由、CLI 端到端、客户端 bundle）
+npm run verify       # 包结构 / manifest / bundle 检查
+```
+
+目录：
+
+```
+lib/index.js              Host 插件入口（路由 + 持久化任务管理器）
+lib/client.js             构建产物（不要手改）
+src/core/options.mjs      默认值、范围校验、思考档位选择
+src/core/payload.mjs      可复现探针载荷（nonce 模板、内容样例）
+src/core/token-estimate.mjs 本地参考区间与物理上限
+src/core/probe-call.mjs   通过 ctx.llm 发单次探针
+src/core/ttl.mjs          TTL 计划、执行、结论推断
+src/core/audit.mjs        审计计划、执行、发现与判定
+src/core/report.mjs       文本报告
+src/core/jobs.mjs         后台任务、持久化、重启恢复
+src/core/routes.mjs       Host 路由
+src/core/http.mjs         loopback 安全围栏
+src/standalone/transport.mjs 三种协议的原始 HTTP 适配
+bin/water-check.mjs       通用 CLI
+test/                     单测与端到端测试
+```
+
+## License
+
+MIT

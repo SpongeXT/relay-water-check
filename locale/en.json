@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Relay Water Check",
+    "description": "Measure a relay's prompt-cache lifetime (TTL bracket) and audit token billing for inflated multipliers.",
+    "detail": "README.md"
+  }
+}
