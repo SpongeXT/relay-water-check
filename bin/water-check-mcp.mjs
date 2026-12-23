@@ -27,7 +27,7 @@ const INSTRUCTIONS = `water-check measures relay prompt-cache lifetime (TTL), au
 Use water_check_ttl to probe cache lifetime at chosen second offsets (default 60,300,900; this waits in real time).
 Use water_check_audit to compare reported input/output/cache token counts against physical bounds, optional reference channel, and claimed multiplier.
 Use water_check_fingerprint to compare the response model/id envelope, model identity self-report, and tokenizer counts (against an optional reference channel) with the claimed model.
-All tools send real billable requests. Configure WATER_CHECK_API_KEY and WATER_CHECK_BASE_URL (and optionally WATER_CHECK_MODEL, WATER_CHECK_PROTOCOL) in the MCP server env, or pass baseUrl/model/apiKeyEnv per call. The plugin cannot read Capy's own model endpoint or API key; when the person asks about the model this thread is using, pass the thread's model id (the system context line "It runs on <provider/model>") as model automatically.`
+All tools send real billable requests. Configure WATER_CHECK_API_KEY and WATER_CHECK_BASE_URL (and optionally WATER_CHECK_MODEL, WATER_CHECK_PROTOCOL) in the MCP server env, or pass baseUrl/model/apiKeyEnv per call. For keyless endpoints such as local Ollama, pass noAuth: true. The plugin cannot read Capy's own model endpoint or API key; when the person asks about the model this thread is using, pass the thread's model id (the system context line "It runs on <provider/model>") as model automatically.`
 
 const TOOLS = [
   {
@@ -40,6 +40,7 @@ const TOOLS = [
         baseUrl: { type: 'string', description: 'API base URL, e.g. https://relay.example.com/v1. Defaults to WATER_CHECK_BASE_URL.' },
         model: { type: 'string', description: 'Model id. Defaults to WATER_CHECK_MODEL; when checking the current thread\'s model, pass the thread\'s model id from the system context.' },
         apiKeyEnv: { type: 'string', description: 'Environment variable holding the API key. Defaults to WATER_CHECK_API_KEY.' },
+        noAuth: { type: 'boolean', description: 'Send requests without an Authorization header for keyless endpoints (e.g. local Ollama). Default false.' },
         reasoningEffort: { type: 'string', description: 'Optional reasoning effort id (e.g. off, low, high).' },
         timeout: { type: 'number', minimum: 10, maximum: 300, description: 'Per-request timeout in seconds. Default 120.' },
         points: { anyOf: [{ type: 'array', items: { type: 'integer' } }, { type: 'string' }], description: 'Probe times in seconds, e.g. [60,300,900] or "60,300,900".' },
@@ -62,6 +63,7 @@ const TOOLS = [
         baseUrl: { type: 'string', description: 'API base URL, e.g. https://relay.example.com/v1. Defaults to WATER_CHECK_BASE_URL.' },
         model: { type: 'string', description: 'Model id. Defaults to WATER_CHECK_MODEL; when checking the current thread\'s model, pass the thread\'s model id from the system context.' },
         apiKeyEnv: { type: 'string', description: 'Environment variable holding the API key. Defaults to WATER_CHECK_API_KEY.' },
+        noAuth: { type: 'boolean', description: 'Send requests without an Authorization header for keyless endpoints (e.g. local Ollama). Default false.' },
         reasoningEffort: { type: 'string', description: 'Optional reasoning effort id (e.g. off, low, high).' },
         timeout: { type: 'number', minimum: 10, maximum: 300, description: 'Per-request timeout in seconds. Default 120.' },
         inputTypes: { type: 'array', items: { type: 'string', enum: INPUT_TYPE_ENUM }, description: 'Input content types. Default [en,zh,code,json].' },
@@ -90,6 +92,7 @@ const TOOLS = [
         baseUrl: { type: 'string', description: 'API base URL, e.g. https://relay.example.com/v1. Defaults to WATER_CHECK_BASE_URL.' },
         model: { type: 'string', description: 'Model id. Defaults to WATER_CHECK_MODEL; when checking the current thread\'s model, pass the thread\'s model id from the system context.' },
         apiKeyEnv: { type: 'string', description: 'Environment variable holding the API key. Defaults to WATER_CHECK_API_KEY.' },
+        noAuth: { type: 'boolean', description: 'Send requests without an Authorization header for keyless endpoints (e.g. local Ollama). Default false.' },
         reasoningEffort: { type: 'string', description: 'Optional reasoning effort id (e.g. off, low, high).' },
         timeout: { type: 'number', minimum: 10, maximum: 300, description: 'Per-request timeout in seconds. Default 120.' },
         includeIdentity: { type: 'boolean', description: 'Run identity self-report probes. Default true.' },
@@ -175,8 +178,9 @@ async function runJob(kind, args, { signal, onProgress }) {
   const model = String(args.model ?? process.env.WATER_CHECK_MODEL ?? '').trim()
   if (baseURL.length === 0) throw new Error('缺少 baseUrl（或设置 WATER_CHECK_BASE_URL）')
   if (model.length === 0) throw new Error('缺少 model（传入当前线程的模型 id 或设置 WATER_CHECK_MODEL）')
+  const noAuth = args.noAuth === true
   const key = resolveKey(args.apiKeyEnv, 'WATER_CHECK_API_KEY')
-  if (key.value.length === 0) throw new Error(`缺少 API Key：设置环境变量 ${key.name} 或通过 apiKeyEnv 指定`)
+  if (!noAuth && key.value.length === 0) throw new Error(`缺少 API Key：设置环境变量 ${key.name} 或通过 apiKeyEnv 指定（无鉴权端点可传 noAuth: true）`)
   const timeout = args.timeout === undefined ? 120 : Number(args.timeout)
   const reasoningEffort = typeof args.reasoningEffort === 'string' && args.reasoningEffort.length > 0 ? args.reasoningEffort : undefined
 
@@ -227,7 +231,7 @@ async function runJob(kind, args, { signal, onProgress }) {
   }
 
   const anthropicCache = args.anthropicCache !== false
-  const targetCall = createHttpCall({ protocol, baseURL, apiKey: key.value, model, anthropicCache })
+  const targetCall = createHttpCall({ protocol, baseURL, apiKey: noAuth ? '' : key.value, model, anthropicCache })
   const referenceCall = reference === null
     ? null
     : createHttpCall({ protocol: reference.protocol, baseURL: reference.baseURL, apiKey: reference.apiKey, model: reference.model, anthropicCache })

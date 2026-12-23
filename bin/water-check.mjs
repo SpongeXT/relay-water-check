@@ -33,6 +33,7 @@ const HELP = `water-check — 中转站水分检测（缓存寿命 + 计费水�
   --base-url <url>           接口根地址（如 https://relay.example.com/v1）
   --api-key <key>            密钥（不建议写在命令历史里）
   --api-key-env <NAME>       从环境变量读取密钥（默认 WATER_CHECK_API_KEY）
+  --no-auth                  不发送 Authorization 头（本地 Ollama 等无鉴权端点）
   --model <name>             模型名
   --reasoning-effort <id>    思考档位（off/low/medium/high/...；默认由中转/模型决定）
   --timeout <seconds>        单次请求超时（默认 120）
@@ -265,8 +266,9 @@ async function main(argv) {
   const model = typeof args.model === 'string' ? args.model : ''
   if (baseURL.length === 0) throw new Error('缺少 --base-url')
   if (model.length === 0) throw new Error('缺少 --model')
-  const apiKey = resolveApiKey(args)
-  if (apiKey.length === 0) throw new Error('缺少 API Key：使用 --api-key、--api-key-env 或 WATER_CHECK_API_KEY')
+  const noAuth = args['no-auth'] === true
+  const apiKey = noAuth ? '' : resolveApiKey(args)
+  if (!noAuth && apiKey.length === 0) throw new Error('缺少 API Key：使用 --api-key、--api-key-env 或 WATER_CHECK_API_KEY（无鉴权端点可加 --no-auth）')
   const timeout = numberArg(args.timeout, 120, '--timeout')
   const reasoningEffort = typeof args['reasoning-effort'] === 'string' ? args['reasoning-effort'] : undefined
 

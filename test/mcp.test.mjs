@@ -191,3 +191,56 @@ test('MCP server: missing API key and invalid options return tool errors without
     await mcp.close()
   }
 })
+
+test('MCP server: noAuth runs against a keyless endpoint without an API key', async () => {
+  const seenAuth = []
+  const server = http.createServer((req, res) => {
+    seenAuth.push(req.headers.authorization)
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => {
+      if (req.url !== '/v1/chat/completions' || req.method !== 'POST') {
+        res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":{"message":"not found"}}')
+        return
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const prompt = body.messages[0].content
+      const tokens = Math.max(8, Math.round(prompt.length / 4.1 + 7))
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end([
+        sseLine({ choices: [{ delta: { content: 'OK' } }] }),
+        sseLine({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+        sseLine({ choices: [], usage: { prompt_tokens: tokens, completion_tokens: 1 } }),
+        'data: [DONE]\n\n',
+      ].join(''))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const base = `http://127.0.0.1:${port}`
+  const mcp = startMcp({})
+  try {
+    const initId = mcp.send('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } })
+    await mcp.waitFor((message) => message.id === initId)
+    const auditId = mcp.send('tools/call', {
+      name: 'water_check_audit',
+      arguments: {
+        baseUrl: `${base}/v1`,
+        model: 'mock-model',
+        noAuth: true,
+        inputTypes: ['en'],
+        sizes: [400],
+        includeOutput: false,
+        includeCache: false,
+      },
+    })
+    const audit = await mcp.waitFor((message) => message.id === auditId)
+    assert.equal(audit.result.isError, undefined)
+    assert.match(audit.result.content[0].text, /计费水分审计/)
+    assert.equal(seenAuth.length > 0, true)
+    assert.equal(seenAuth.every((value) => value === undefined), true)
+  } finally {
+    await mcp.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})

@@ -15,7 +15,7 @@ Use the `water-check` MCP server (tools are prefixed `water-check__`) to test a 
 
 ## Configuration
 
-The server reads `WATER_CHECK_API_KEY` and `WATER_CHECK_BASE_URL` from its environment (set them under the MCP server's Variables in Settings → MCP & plugins, or pass `baseUrl` / `apiKeyEnv` per call). The model defaults to `WATER_CHECK_MODEL`; when the person asks about the model this thread is using, pass the current thread's model id as `model` automatically — it is the id in the system context line `It runs on <provider/model>`. Do not ask the person to type it. Each tool call can also override `protocol` (`openai-completions` | `openai-responses` | `anthropic-messages`). API keys are never echoed in tool output.
+The server reads `WATER_CHECK_API_KEY` and `WATER_CHECK_BASE_URL` from its environment (set them under the MCP server's Variables in Settings → MCP & plugins, or pass `baseUrl` / `apiKeyEnv` per call). For keyless endpoints such as local Ollama, pass `noAuth: true` instead of an API key. The model defaults to `WATER_CHECK_MODEL`; when the person asks about the model this thread is using, pass the current thread's model id as `model` automatically — it is the id in the system context line `It runs on <provider/model>`. Do not ask the person to type it. Each tool call can also override `protocol` (`openai-completions` | `openai-responses` | `anthropic-messages`). API keys are never echoed in tool output.
 
 ## Current model
 
