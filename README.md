@@ -134,6 +134,15 @@ agy mcp add -e WATER_CHECK_API_KEY=sk-xxx -e WATER_CHECK_BASE_URL=https://relay.
 
 配置后在对话里让 agent 调用 `water_check_ttl`、`water_check_audit` 或 `water_check_fingerprint` 即可；也可以在工具参数里临时传 `baseUrl` / `model` / `protocol` / `apiKeyEnv` 覆盖环境变量。TTL 默认会真实等待约 21 分钟，记得把客户端工具超时调大（上面示例为 30 分钟）或传更短的 `points`。API Key 只从环境变量读取，不会出现在工具参数或输出里。
 
+## 在 Capy 中使用（插件）
+
+仓库里的 `capy-plugin/` 是一个 Capy 插件目录（Agent Plugins 1.1.0 布局）：`plugin.json` + `mcp.json` 把 `bin/water-check-mcp.mjs` 注册为 STDIO MCP 服务，`skills/water-check/SKILL.md` 告诉 Capy 何时调用三个工具。
+
+- **从 GitHub 安装**：Settings → MCP & plugins → Add your own → GitHub repository，粘贴 `https://github.com/SpongeXT/relay-water-check/tree/main/capy-plugin`（或直接打开 `https://capy.ai/settings/mcp?github=https://github.com/SpongeXT/relay-water-check/tree/main/capy-plugin`）。
+- **Keys**：安装时填写 `WATER_CHECK_API_KEY`、`WATER_CHECK_BASE_URL`、`WATER_CHECK_MODEL`；密钥只保存在 Capy，不会出现在工具输出里。
+- **运行位置**：STDIO MCP 服务在 Capy 云机器上运行，所以要在云机器线程里调用这些工具；配对设备上的线程只能使用远程 MCP 服务。
+- **同步源码**：`capy-plugin/` 里的 `bin/` 与 `src/` 是仓库源码的快照，改完 `src/` 后执行 `npm run sync:capy` 重新复制并同步版本号。
+
 ## 通用 CLI
 
 需要 Node.js ≥ 22（使用内置 `fetch`），无运行时依赖：

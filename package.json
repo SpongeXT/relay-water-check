@@ -102,7 +102,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node scripts/build.mjs && node --test \"test/*.test.mjs\"",
-    "verify": "node scripts/build.mjs && node scripts/verify.mjs"
+    "verify": "node scripts/build.mjs && node scripts/verify.mjs",
+    "sync:capy": "node scripts/sync-capy-plugin.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"
