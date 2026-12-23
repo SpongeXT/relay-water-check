@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "relay-water-check",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Measure a model relay's prompt-cache lifetime (TTL), audit token billing for inflated multipliers, and fingerprint whether the relay serves the claimed model.",
   "license": "MIT",
   "repository": "https://github.com/SpongeXT/relay-water-check",

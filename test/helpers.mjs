@@ -10,14 +10,34 @@ import { estimateTokens } from '../src/core/token-estimate.mjs'
 
 export function createClock(start = 1_700_000_000_000) {
   let now = start
+  const sleepers = []
+  let scheduled = false
+  const flush = () => {
+    scheduled = false
+    if (sleepers.length === 0) return
+    sleepers.sort((a, b) => a.due - b.due)
+    const next = sleepers[0]
+    if (next.due > now) now = next.due
+    const ready = []
+    while (sleepers.length > 0 && sleepers[0].due <= now) ready.push(sleepers.shift())
+    for (const sleeper of ready) sleeper.resolve()
+    if (sleepers.length > 0) schedule()
+  }
+  const schedule = () => {
+    if (scheduled) return
+    scheduled = true
+    setTimeout(flush, 0)
+  }
   return {
     now: () => now,
     advance: (ms) => {
       now += ms
+      flush()
     },
-    sleep: async (ms) => {
-      now += ms
-    },
+    sleep: (ms) => new Promise((resolve) => {
+      sleepers.push({ due: now + ms, resolve })
+      schedule()
+    }),
   }
 }
 

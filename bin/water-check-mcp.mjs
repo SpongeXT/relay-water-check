@@ -32,7 +32,7 @@ All tools send real billable requests. Configure WATER_CHECK_API_KEY and WATER_C
 const TOOLS = [
   {
     name: 'water_check_ttl',
-    description: 'Measure relay prompt-cache lifetime (TTL) with independent random prefixes at each time point. Sends real billable requests and waits in real time; returns a text report.',
+    description: 'Measure relay prompt-cache lifetime (TTL) with independent random prefixes at each time point. Points run in parallel, so the total wait is the largest point. Sends real billable requests and waits in real time; returns a text report.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -132,7 +132,7 @@ codex mcp add water_check --env WATER_CHECK_API_KEY=sk-xxx --env WATER_CHECK_BAS
 agy mcp add -e WATER_CHECK_API_KEY=sk-xxx -e WATER_CHECK_BASE_URL=https://relay.example.com/v1 -e WATER_CHECK_MODEL=deepseek-v4.1-flash water-check -- node /绝对路径/relay-water-check/bin/water-check-mcp.mjs
 ```
 
-配置后在对话里让 agent 调用 `water_check_ttl`、`water_check_audit` 或 `water_check_fingerprint` 即可；也可以在工具参数里临时传 `baseUrl` / `model` / `protocol` / `apiKeyEnv` 覆盖环境变量。TTL 默认会真实等待约 21 分钟，记得把客户端工具超时调大（上面示例为 30 分钟）或传更短的 `points`。API Key 只从环境变量读取，不会出现在工具参数或输出里。
+配置后在对话里让 agent 调用 `water_check_ttl`、`water_check_audit` 或 `water_check_fingerprint` 即可；也可以在工具参数里临时传 `baseUrl` / `model` / `protocol` / `apiKeyEnv` 覆盖环境变量。TTL 默认会真实等待约 15 分钟（各时间点并行等待，总耗时≈最大时间点），记得把客户端工具超时调大（上面示例为 30 分钟）或传更短的 `points`。API Key 只从环境变量读取，不会出现在工具参数或输出里。
 
 ## 在 Capy 中使用（插件）
 
@@ -226,7 +226,7 @@ node bin/water-check.mjs fingerprint \
 ## 安全与成本
 
 - DSH 插件只开放 loopback 同源路由；POST 需要自定义头 `x-dsh-water-check: 1`，拒绝代理转发头与跨站请求。API Key 由宿主凭据系统解析，页面与报告不读取、不打印。
-- 所有探针都会发送**真实计费请求**。默认 TTL（基线 + 1/5/15 分钟）约 8 次请求，顺序等待约 21 分钟；默认审计约 16 次目标请求（配置参考渠道时再增加输入探针数量，不含缓存）；默认指纹检测 6 次目标请求（2 身份 + 3 分词器样本 + 1 基线；配置参考渠道时翻倍）。
+- 所有探针都会发送**真实计费请求**。默认 TTL（基线 + 1/5/15 分钟）约 8 次请求，并行等待约 15 分钟（各时间点独立前缀同时预热、各自到点复测）；默认审计约 16 次目标请求（配置参考渠道时再增加输入探针数量，不含缓存）；默认指纹检测 6 次目标请求（2 身份 + 3 分词器样本 + 1 基线；配置参考渠道时翻倍）。
 - 任务存于 `~/.dsh/dsh-water-check/jobs.json`（可用 `DSH_HOME` 覆盖），最多保留 20 条。
 
 ## 开发与验证

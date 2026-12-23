@@ -124,8 +124,8 @@ export async function executeTtlJob(job, deps) {
   }
   const timeoutMs = job.options.timeout * 1000
 
-  for (const item of job.items) {
-    if (item.phase === 'done' || item.phase === 'error') continue
+  const runItem = async (item) => {
+    if (item.phase === 'done' || item.phase === 'error') return
     if (signal?.aborted) {
       item.phase = 'cancelled'
       await update()
@@ -154,7 +154,7 @@ export async function executeTtlJob(job, deps) {
         item.phase = 'error'
         item.error = warm.error ?? { code: 'PROBE_FAILED', message: '预热请求失败' }
         await update()
-        continue
+        return
       }
       item.warmSummary = summarizeCall(warm)
       item.warmFinishedAt = warm.finishedAt
@@ -219,6 +219,11 @@ export async function executeTtlJob(job, deps) {
     }
     await update()
   }
+
+  // Every item uses its own independent prefix, so the waits can overlap:
+  // warm all prefixes up front, then probe each at its own offset. The total
+  // wall time becomes the largest point instead of the sum of all points.
+  await Promise.all(job.items.map((item) => runItem(item)))
 }
 
 /**

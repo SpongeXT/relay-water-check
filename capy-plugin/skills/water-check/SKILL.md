@@ -9,7 +9,7 @@ Use the `water-check` MCP server (tools are prefixed `water-check__`) to test a 
 
 ## Tools
 
-- `water_check_ttl` — cache lifetime. Each time point uses an independent random prefix (warm → wait → probe). Defaults: points `60,300,900`, payload 12,000 chars, baseline on, renewal off. It waits in real time (about 21 minutes by default), so pass shorter `points` such as `[10,30]` for a quick check.
+- `water_check_ttl` — cache lifetime. Each time point uses an independent random prefix (warm → wait → probe); the points run in parallel, so the total wait is the largest point. Defaults: points `60,300,900`, payload 12,000 chars, baseline on, renewal off. It waits in real time (about 15 minutes by default), so pass shorter `points` such as `[10,30]` for a quick check.
 - `water_check_audit` — billing water. Compares reported input/output/cache token counts against physical bounds, checks `max_tokens` and hidden reasoning, detects cache double-charging, and converts `claimedMultiplier` into an effective multiplier. Pass `referenceBaseUrl` + `referenceModel` (+ `referenceApiKeyEnv`) to compare against an official channel of the same model.
 - `water_check_fingerprint` — model fingerprint. Checks the response `model` / `id` envelope across probes, the model's identity self-report, and tokenizer counts against an optional reference channel. Tokenizer calibration sends several samples (default 3, `tokenizerSamples`), subtracts a short baseline probe to cancel relay-injected system prompt overhead, and compares the median ratio. Verdicts: `match`, `suspicious`, `mismatch`, `inconclusive`.
 

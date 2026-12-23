@@ -1,6 +1,6 @@
 {
   "name": "relay-water-check-capy",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "private": true,
   "type": "module",
   "description": "Capy plugin: relay water check MCP server (TTL, billing audit, model fingerprint).",

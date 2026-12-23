@@ -856,7 +856,11 @@ function TtlTab({ state, controller, now }) {
   const points = parseIntList(form.pointsText)
   const renewalProbes = parseIntList(form.renewalProbesText)
   const requestCount = (form.baseline ? 2 : 0) + points.length * 2 + (form.renewal ? 3 : 0)
-  const waitSeconds = (form.baseline ? 5 : 0) + points.reduce((sum, value) => sum + value, 0) + (form.renewal && renewalProbes.length === 2 ? renewalProbes[1] : 0)
+  const waitSeconds = Math.max(
+    form.baseline ? 5 : 0,
+    ...points,
+    form.renewal && renewalProbes.length === 2 ? renewalProbes[1] : 0,
+  )
   return h(React.Fragment, null,
     h('div', { className: 'dsh-wc-card' },
       h('div', { className: 'dsh-wc-card-title' }, '缓存寿命探测设置'),
@@ -890,7 +894,7 @@ function TtlTab({ state, controller, now }) {
           onClick: () => void controller.startTtl(),
         }, state.busy ? '提交中…' : '开始缓存寿命探测'),
         running ? h('button', { type: 'button', className: 'dsh-wc-btn dsh-wc-btn-danger', onClick: () => void controller.cancelJob(job.id) }, '停止探测') : null,
-        h('span', { className: 'dsh-wc-hint' }, `预计 ${requestCount} 次请求，顺序等待约 ${formatDuration(waitSeconds)}（含每次请求耗时）`),
+        h('span', { className: 'dsh-wc-hint' }, `预计 ${requestCount} 次请求，并行等待约 ${formatDuration(waitSeconds)}（各时间点同时预热、各自到点复测，含每次请求耗时）`),
       ),
     ),
     job === null ? h('div', { className: 'dsh-wc-empty' }, '还没有缓存寿命探测记录。选择渠道和模型后点击「开始缓存寿命探测」。') : h(React.Fragment, null,
@@ -1391,7 +1395,7 @@ function PanelPage({ controller }) {
       state.tab === 'fingerprint' ? h(FingerprintTab, { state, controller }) : null,
       state.tab === 'history' ? h(HistoryTab, { state, controller }) : null,
       h('div', { className: 'dsh-wc-footer' },
-        '注意：所有探针都会发送真实计费请求。TTL 探测会按时间点顺序等待，请保持 DSH 运行；宿主重启后未完成任务会从待执行项继续。缓存结论受上游负载/淘汰策略影响，属于实测观察。',
+        '注意：所有探针都会发送真实计费请求。TTL 探测会按时间点并行等待（各时间点独立前缀），请保持 DSH 运行；宿主重启后未完成任务会从待执行项继续。缓存结论受上游负载/淘汰策略影响，属于实测观察。',
       ),
     ),
   )
