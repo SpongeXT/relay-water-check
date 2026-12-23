@@ -62,11 +62,13 @@ export const AUDIT_LIMITS = Object.freeze({
 export const FINGERPRINT_DEFAULTS = Object.freeze({
   includeIdentity: true,
   includeTokenizer: true,
+  tokenizerSamples: 3,
   timeout: 120,
   reference: null,
 })
 
 export const FINGERPRINT_LIMITS = Object.freeze({
+  tokenizerSamples: [1, 5],
   timeout: [10, 300],
 })
 
@@ -265,10 +267,12 @@ export function normalizeFingerprintOptions(input) {
     throw new OptionError('INVALID_OPTION', '至少需要启用身份自述或分词器校准之一')
   }
   const timeout = intInRange(raw.timeout, ...FINGERPRINT_LIMITS.timeout, FINGERPRINT_DEFAULTS.timeout, '单次超时秒数')
+  const tokenizerSamples = intInRange(raw.tokenizerSamples, ...FINGERPRINT_LIMITS.tokenizerSamples, FINGERPRINT_DEFAULTS.tokenizerSamples, '分词器校准样本数')
   const reference = normalizeReference(raw.reference)
   return {
     includeIdentity,
     includeTokenizer,
+    tokenizerSamples,
     timeout,
     reference,
   }

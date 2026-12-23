@@ -207,19 +207,33 @@ export function buildFingerprintReport(job, analysis) {
     }
   }
 
-  const tokenizerRow = analysis.rows.find((row) => row.kind === 'tokenizer')
-  if (tokenizerRow !== undefined) {
+  const tokenizer = analysis.tokenizer
+  if (tokenizer !== null) {
     lines.push('')
     lines.push('分词器校准：')
-    if (tokenizerRow.status !== 'ok') {
-      lines.push(`  ${tokenizerRow.label} | ${tokenizerRow.status === 'no-usage' ? '无 usage' : `失败：${tokenizerRow.error?.message ?? '未知错误'}`}`)
-    } else {
-      const band = `${formatTokens(tokenizerRow.estimate.low)}–${formatTokens(tokenizerRow.estimate.high)}（期望 ${formatTokens(tokenizerRow.estimate.expected)}）`
-      const ref = tokenizerRow.reference === null
+    if (tokenizer.baseline !== null) {
+      const baseRef = tokenizer.baseline.reference === null ? '—' : formatTokens(tokenizer.baseline.reference.promptTotal)
+      lines.push(`  基线（短提示） | 目标 prompt ${tokenizer.baseline.reported === null ? '—' : formatTokens(tokenizer.baseline.reported.promptTotal)} | 参考渠道 ${baseRef}`)
+    }
+    for (const sample of tokenizer.samples) {
+      if (sample.status !== 'ok') {
+        lines.push(`  ${sample.label} | ${sample.status === 'no-usage' ? '无 usage' : '失败'}`)
+        continue
+      }
+      const band = `${formatTokens(sample.estimate.low)}–${formatTokens(sample.estimate.high)}（期望 ${formatTokens(sample.estimate.expected)}）`
+      const ref = sample.reference === null
         ? '—'
-        : `${formatTokens(tokenizerRow.reference.promptTotal)}（${formatRatio(tokenizerRow.reference.ratio)}）`
-      const verdict = tokenizerRow.flags.length > 0 ? tokenizerRow.flags.join(',') : 'ok'
-      lines.push(`  ${tokenizerRow.label} | ${tokenizerRow.chars} 字符 / ${formatTokens(tokenizerRow.bytes)} 字节 | 上报 prompt ${formatTokens(tokenizerRow.reported.promptTotal)} | 参考区间 ${band} | 上报/期望 ${formatRatio(tokenizerRow.ratio)} | 参考渠道 ${ref} | 判定 ${verdict}`)
+        : `${formatTokens(sample.reference.promptTotal)}（${formatRatio(sample.reference.ratio)}）`
+      const adjusted = sample.adjusted === null
+        ? '—'
+        : `${formatTokens(sample.adjusted.target)}${sample.adjusted.ref === null ? '' : ` / ${formatTokens(sample.adjusted.ref)}（${formatRatio(sample.ratio)}）`}`
+      const verdict = sample.flags.length > 0 ? sample.flags.join(',') : 'ok'
+      lines.push(`  ${sample.label} | ${sample.chars} 字符 / ${formatTokens(sample.bytes)} 字节 | 上报 prompt ${formatTokens(sample.reported.promptTotal)} | 参考区间 ${band} | 上报/期望 ${formatRatio(sample.estimateRatio)} | 扣除基线后 目标/参考 ${adjusted} | 参考渠道 ${ref} | 判定 ${verdict}`)
+    }
+    if (tokenizer.medianRatio !== null) {
+      lines.push(`  汇总：比值中位数 ${formatRatio(tokenizer.medianRatio)}${tokenizer.spread === null ? '' : `，样本波动 ${formatRatio(tokenizer.spread)}`}`)
+    } else if (tokenizer.medianEstimateRatio !== null) {
+      lines.push(`  汇总：计数/期望中位数 ${formatRatio(tokenizer.medianEstimateRatio)}${tokenizer.spread === null ? '' : `，样本波动 ${formatRatio(tokenizer.spread)}`}`)
     }
   }
 
@@ -231,6 +245,6 @@ export function buildFingerprintReport(job, analysis) {
   lines.push('')
   lines.push(`统计：${analysis.stats.requests} 次请求（含参考渠道）；prompt ${formatTokens(analysis.stats.promptTokens)} tokens，输出 ${formatTokens(analysis.stats.outputTokens)} tokens；耗时 ${formatDuration(analysis.stats.durationSeconds)}`)
   lines.push('')
-  lines.push('口径：响应 model 字段与请求不一致、或同一段校准文本在目标/参考渠道的分词计数相差超过 15%，判定为指纹不符；身份自述受系统提示与幻觉影响，只作可疑项，不单独定罪。')
+  lines.push('口径：响应 model 字段与请求不一致、或同一段校准文本在目标/参考渠道的分词计数（扣除基线开销后取多样本中位数）相差超过 15%，判定为指纹不符；身份自述受系统提示与幻觉影响，只作可疑项，不单独定罪。')
   return lines.join('\n')
 }

@@ -22,7 +22,7 @@
 
 1. **Prompt-cache lifetime (TTL)** — independent random prefixes per time point (warm → wait → probe), optional baseline and sliding-renewal checks, reported as `≥ X` or `A–B`.
 2. **Billing water / effective multiplier** — input token counts against physical byte ceilings and an optional reference channel, output counts against `max_tokens`, cache double-charge detection, and `claimed multiplier × measured inflation`.
-3. **Model fingerprint** — response `model` / `id` envelope, model identity self-report, and tokenizer calibration against an optional reference channel.
+3. **Model fingerprint** — response `model` / `id` envelope across probes, model identity self-report, and tokenizer calibration against an optional reference channel (multiple samples, baseline subtraction, median ratio).
 
 Three entry points share one engine: a DSH plugin (web page + DSH Go native panel), a stdio MCP server (`water_check_ttl`, `water_check_audit`, `water_check_fingerprint`), and a zero-dependency CLI (`node bin/water-check.mjs ttl|audit|fingerprint ...`). Runtime needs Node.js ≥ 22 and no `npm install`; only rebuilding `lib/client.js` from `src/` needs `npm install`.
 
@@ -218,15 +218,15 @@ node bin/water-check.mjs fingerprint \
 
 ### 模型指纹检测
 
-- **响应元数据**：核对响应包络里的 `model` 字段是否与请求模型一致（忽略日期/版本后缀与 provider 前缀）；`id` 前缀是否与协议匹配（`chatcmpl-` / `resp_` / `msg_`）；`usage` 字段风格（DeepSeek 的 `prompt_cache_hit_tokens` / OpenAI 的 `prompt_tokens_details` / Anthropic 的 `cache_read_input_tokens`）。`model` 不一致直接判「指纹不符」；`id` 前缀与 usage 风格只作可疑/提示。DSH 宿主 `ctx.llm` 不暴露原始包络，该通道会标注「未取得响应元数据」，CLI 与 MCP 通道可核对。
+- **响应元数据**：核对响应包络里的 `model` 字段是否与请求模型一致（忽略日期/版本后缀与 provider 前缀）；`id` 前缀是否与协议匹配（`chatcmpl-` / `resp_` / `msg_`）；`usage` 字段风格（DeepSeek 的 `prompt_cache_hit_tokens` / OpenAI 的 `prompt_tokens_details` / Anthropic 的 `cache_read_input_tokens`）。`model` 不一致直接判「指纹不符」；多次探针返回的响应 `model` 归一化后不一致会标为可疑（中转可能在多个模型间轮换）；`id` 前缀与 usage 风格只作可疑/提示。DSH 宿主 `ctx.llm` 不暴露原始包络，该通道会标注「未取得响应元数据」，CLI 与 MCP 通道可核对。
 - **身份自述**：分别询问「你是哪个模型」与「哪家公司创造了你」，把回复匹配到已知模型家族（Claude / GPT / DeepSeek / Gemini / 通义 / GLM / Llama / Grok / Kimi / 豆包 / 文心 / Mistral / MiniMax / Yi）。自述受系统提示与幻觉影响，只作可疑项，不单独定罪。
-- **分词器校准**：发送同一段中英混排 + 代码 + 数字的校准文本（默认 1,200 字符）。配置参考渠道时对比目标/参考的 `prompt_tokens` 比值，偏离 1 超过 15% 判「指纹不符」（同一模型的分词器应给出几乎相同的计数）；没有参考渠道时只对照本地宽区间做粗略校验。
-- 判定：`match` 指纹一致、`suspicious` 可疑、`mismatch` 指纹不符、`inconclusive` 无法判定。默认 3 次目标请求（配置参考渠道时再增加 3 次）。
+- **分词器校准**：发送多段中英混排 + 代码 + 数字的校准文本（默认 3 段、每段 1,200 字符，可用 `--tokenizer-samples` / `tokenizerSamples` 调整）。先发一条极短基线探针测出中转注入的固定开销（system prompt 等），从每段校准文本的 `prompt_tokens` 里扣除后再比较，避免把注入开销误判成换模型。配置参考渠道时对比目标/参考的比值，取多样本中位数，偏离 1 超过 15% 判「指纹不符」；样本间比值波动超过 15% 标为提示、超过 30% 标为可疑（可能改写了 token 计数或路由不稳定）。没有参考渠道时只对照本地宽区间做粗略校验。
+- 判定：`match` 指纹一致、`suspicious` 可疑、`mismatch` 指纹不符、`inconclusive` 无法判定。默认 6 次目标请求（2 身份 + 3 分词器样本 + 1 基线；配置参考渠道时再翻倍）。
 
 ## 安全与成本
 
 - DSH 插件只开放 loopback 同源路由；POST 需要自定义头 `x-dsh-water-check: 1`，拒绝代理转发头与跨站请求。API Key 由宿主凭据系统解析，页面与报告不读取、不打印。
-- 所有探针都会发送**真实计费请求**。默认 TTL（基线 + 1/5/15 分钟）约 8 次请求，顺序等待约 21 分钟；默认审计约 16 次目标请求（配置参考渠道时再增加输入探针数量，不含缓存）；默认指纹检测 3 次目标请求（配置参考渠道时再增加 3 次）。
+- 所有探针都会发送**真实计费请求**。默认 TTL（基线 + 1/5/15 分钟）约 8 次请求，顺序等待约 21 分钟；默认审计约 16 次目标请求（配置参考渠道时再增加输入探针数量，不含缓存）；默认指纹检测 6 次目标请求（2 身份 + 3 分词器样本 + 1 基线；配置参考渠道时翻倍）。
 - 任务存于 `~/.dsh/dsh-water-check/jobs.json`（可用 `DSH_HOME` 覆盖），最多保留 20 条。
 
 ## 开发与验证

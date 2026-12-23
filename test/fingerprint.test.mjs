@@ -59,18 +59,28 @@ async function runFingerprint({
   identity = { self: 'Claude Sonnet 4.5', maker: 'Anthropic' },
   factor = 1,
   referenceFactor = null,
+  overhead = 0,
+  referenceOverhead = 0,
+  sampleFactors = null,
   options = {},
   model = 'claude-sonnet-4-5',
 } = {}) {
+  let tokenizerIndex = 0
   const llm = createFakeLlm(({ config, prompt }) => {
     const isReference = config.provider === 'ref'
     const useFactor = isReference ? (referenceFactor ?? 1) : factor
+    const extra = isReference ? referenceOverhead : overhead
     const kind = classifyPrompt(prompt)
     const honest = Math.max(8, Math.round(estimateTokens(textStats(prompt), 'en').expected - 7))
     if (kind === 'self' || kind === 'maker') {
-      return { usage: { inputTokens: honest, outputTokens: 4 }, text: identity[kind] }
+      return { usage: { inputTokens: honest + extra, outputTokens: 4 }, text: identity[kind] }
     }
-    return { usage: { inputTokens: Math.max(8, Math.round(honest * useFactor)), outputTokens: 2 }, text: 'OK' }
+    let sampleFactor = useFactor
+    if (kind === 'tokenizer' && sampleFactors !== null && !isReference) {
+      sampleFactor = sampleFactors[tokenizerIndex % sampleFactors.length]
+      tokenizerIndex += 1
+    }
+    return { usage: { inputTokens: Math.max(8, Math.round(honest * sampleFactor)) + extra, outputTokens: 2 }, text: 'OK' }
   })
   const call = (request) => callModel({
     llm,
@@ -115,9 +125,12 @@ test('fingerprint options: defaults and validation', () => {
   const defaults = normalizeFingerprintOptions({})
   assert.equal(defaults.includeIdentity, true)
   assert.equal(defaults.includeTokenizer, true)
+  assert.equal(defaults.tokenizerSamples, 3)
   assert.equal(defaults.reference, null)
   assert.throws(() => normalizeFingerprintOptions({ includeIdentity: false, includeTokenizer: false }), OptionError)
   assert.throws(() => normalizeFingerprintOptions({ timeout: 1 }), OptionError)
+  assert.throws(() => normalizeFingerprintOptions({ tokenizerSamples: 0 }), OptionError)
+  assert.throws(() => normalizeFingerprintOptions({ tokenizerSamples: 6 }), OptionError)
   const withRef = normalizeFingerprintOptions({ reference: { provider: 'official', model: 'm' } })
   assert.deepEqual(withRef.reference, { provider: 'official', model: 'm' })
 })
@@ -158,6 +171,63 @@ test('fingerprint: tokenizer count differing from the reference channel is a mis
   assert.ok(finding)
   assert.equal(finding.severity, 'critical')
   assert.ok(summary.tokenizer.reference.ratio > 1.3)
+})
+
+test('fingerprint: baseline subtraction cancels relay-injected system prompt overhead', async () => {
+  const { summary } = await runFingerprint({
+    overhead: 120,
+    referenceOverhead: 0,
+    options: { reference: { provider: 'ref', model: 'claude-sonnet-4-5' } },
+  })
+  assert.equal(summary.verdict, 'match')
+  assert.ok(summary.findings.some((entry) => entry.id === 'TOKENIZER_MATCH'))
+  assert.ok(summary.tokenizer.medianRatio > 0.95 && summary.tokenizer.medianRatio < 1.05)
+  assert.equal(summary.tokenizer.baseline.reported.promptTotal > 100, true)
+})
+
+test('fingerprint: median of multiple samples ignores one outlier', async () => {
+  const { summary } = await runFingerprint({
+    sampleFactors: [1, 1.2, 1],
+    options: { reference: { provider: 'ref', model: 'claude-sonnet-4-5' } },
+  })
+  assert.equal(summary.verdict, 'match')
+  assert.ok(summary.tokenizer.medianRatio > 0.95 && summary.tokenizer.medianRatio < 1.05)
+  assert.ok(summary.tokenizer.spread > 1.1)
+  assert.ok(summary.findings.some((entry) => entry.id === 'TOKENIZER_UNSTABLE' && entry.severity === 'info'))
+})
+
+test('fingerprint: unstable tokenizer counts are flagged as suspicious', async () => {
+  const { summary } = await runFingerprint({
+    sampleFactors: [1, 1, 1.5],
+    options: { reference: { provider: 'ref', model: 'claude-sonnet-4-5' } },
+  })
+  assert.equal(summary.verdict, 'suspicious')
+  assert.ok(summary.findings.some((entry) => entry.id === 'TOKENIZER_UNSTABLE' && entry.severity === 'warn'))
+})
+
+test('fingerprint: inconsistent response model across probes is suspicious', () => {
+  const job = makeFingerprintJob({ options: { includeIdentity: false, includeTokenizer: true } })
+  const base = {
+    ok: true,
+    hasUsage: true,
+    inputTokens: 300,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    promptTotal: 300,
+    responseId: 'chatcmpl-abc',
+    systemFingerprint: 'fp_x',
+    usageStyle: 'openai',
+    protocol: 'openai-completions',
+    durationMs: 10,
+  }
+  job.probes[0].phase = 'done'
+  job.probes[0].result = { ...base, responseModel: 'claude-sonnet-4-5' }
+  job.probes[1].phase = 'done'
+  job.probes[1].result = { ...base, responseModel: 'gpt-4o' }
+  const summary = analyzeFingerprintJob(job)
+  assert.ok(summary.findings.some((entry) => entry.id === 'ENVELOPE_MODEL_INCONSISTENT' && entry.severity === 'warn'))
+  assert.equal(summary.verdict, 'suspicious')
 })
 
 test('fingerprint: response model field mismatch is critical', () => {

@@ -84,7 +84,7 @@ const TOOLS = [
   },
   {
     name: 'water_check_fingerprint',
-    description: 'Check whether the relay actually serves the claimed model: response model/id envelope, identity self-report, and tokenizer calibration (against an optional reference channel). Sends real billable requests; returns a text report.',
+    description: 'Check whether the relay actually serves the claimed model: response model/id envelope across probes, identity self-report, and tokenizer calibration against an optional reference channel (multiple samples, baseline subtraction, median ratio). Sends real billable requests; returns a text report.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -97,6 +97,7 @@ const TOOLS = [
         timeout: { type: 'number', minimum: 10, maximum: 300, description: 'Per-request timeout in seconds. Default 120.' },
         includeIdentity: { type: 'boolean', description: 'Run identity self-report probes. Default true.' },
         includeTokenizer: { type: 'boolean', description: 'Run the tokenizer calibration probe. Default true.' },
+        tokenizerSamples: { type: 'integer', minimum: 1, maximum: 5, description: 'Number of tokenizer calibration samples; the median ratio is used. Default 3.' },
         referenceBaseUrl: { type: 'string', description: 'Optional reference channel base URL (official/trusted same model).' },
         referenceModel: { type: 'string', description: 'Optional reference channel model id.' },
         referenceProtocol: { type: 'string', enum: PROTOCOL_ENUM, description: 'Reference channel protocol. Defaults to target protocol.' },
@@ -224,6 +225,7 @@ async function runJob(kind, args, { signal, onProgress }) {
       options = normalizeFingerprintOptions({
         includeIdentity: args.includeIdentity,
         includeTokenizer: args.includeTokenizer,
+        tokenizerSamples: args.tokenizerSamples,
         timeout,
         reference: reference === null ? null : { provider: reference.provider, model: reference.model },
       })

@@ -64,6 +64,7 @@ Audit 选项（audit）：
 Fingerprint 选项（fingerprint）：
   --no-identity              跳过身份自述探针（模型名 / 开发方）
   --no-tokenizer             跳过分词器校准探针
+  --tokenizer-samples <n>    分词器校准样本数，默认 3（1–5），取比值中位数
   --reference-base-url <url> 参考渠道（官方/可信同模型）根地址，逐条对比身份自述与分词器计数
   --reference-protocol <p>   参考渠道协议（默认与目标相同）
   --reference-model <m>      参考渠道模型名
@@ -314,6 +315,7 @@ async function main(argv) {
       options = normalizeFingerprintOptions({
         includeIdentity: args['no-identity'] !== true,
         includeTokenizer: args['no-tokenizer'] !== true,
+        tokenizerSamples: args['tokenizer-samples'] === undefined ? undefined : numberArg(args['tokenizer-samples'], 3, '--tokenizer-samples'),
         timeout,
         reference: reference === null ? null : { provider: reference.provider, model: reference.model },
       })

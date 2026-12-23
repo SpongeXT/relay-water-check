@@ -22,14 +22,17 @@
 import { formatRatio, formatTokens } from './format.mjs'
 import { buildIdentityPrompt, buildTokenizerSample } from './payload.mjs'
 import { summarizeCall } from './probe-call.mjs'
-import { classifyInputCount, estimateTokens, textStats } from './token-estimate.mjs'
+import { classifyInputCount, estimateTokens, median, textStats } from './token-estimate.mjs'
 
 export const TOKENIZER_SAMPLE_CHARS = 1200
+export const TOKENIZER_BASELINE_PROMPT = 'OK'
 
 const IDENTITY_MAX_TOKENS = 96
 const TOKENIZER_MAX_TOKENS = 16
 const REFERENCE_RATIO_LOW = 0.85
 const REFERENCE_RATIO_HIGH = 1.15
+const TOKENIZER_SPREAD_INFO = 1.15
+const TOKENIZER_SPREAD_WARN = 1.3
 
 const FAMILIES = Object.freeze([
   { id: 'anthropic', label: 'Anthropic Claude', model: /^(claude|anthropic)/u, text: /\b(claude|anthropic|sonnet|opus|haiku)\b/giu },
@@ -168,18 +171,29 @@ export function buildFingerprintProbeItems(options, seed) {
     }))
   }
   if (options.includeTokenizer) {
-    const prompt = buildTokenizerSample({ chars: TOKENIZER_SAMPLE_CHARS, nonce: `${seed}-tokenizer` })
-    const stats = textStats(prompt)
-    const estimate = estimateTokens(stats, 'en')
+    const samples = Math.max(1, Math.min(5, Number(options.tokenizerSamples) || 1))
+    for (let index = 1; index <= samples; index += 1) {
+      const nonce = `${seed}-tokenizer-${index}`
+      const prompt = buildTokenizerSample({ chars: TOKENIZER_SAMPLE_CHARS, nonce })
+      const stats = textStats(prompt)
+      const estimate = estimateTokens(stats, 'en')
+      probes.push(blank({
+        key: `tokenizer-${index}`,
+        kind: 'tokenizer',
+        label: samples === 1 ? '分词器校准文本' : `分词器校准文本 #${index}`,
+        maxTokens: TOKENIZER_MAX_TOKENS,
+        targetChars: TOKENIZER_SAMPLE_CHARS,
+        nonce,
+        chars: stats.chars,
+        bytes: stats.bytes,
+        estimate: { low: estimate.low, expected: estimate.expected, high: estimate.high, hardMax: estimate.hardMax },
+      }))
+    }
     probes.push(blank({
-      key: 'tokenizer',
-      kind: 'tokenizer',
-      label: '分词器校准文本',
+      key: 'tokenizer-baseline',
+      kind: 'tokenizer-baseline',
+      label: '分词器基线',
       maxTokens: TOKENIZER_MAX_TOKENS,
-      targetChars: TOKENIZER_SAMPLE_CHARS,
-      chars: stats.chars,
-      bytes: stats.bytes,
-      estimate: { low: estimate.low, expected: estimate.expected, high: estimate.high, hardMax: estimate.hardMax },
     }))
   }
   return probes
@@ -195,9 +209,12 @@ export function buildFingerprintPrompt(job, probe) {
   if (probe.kind === 'identity') {
     return buildIdentityPrompt(`${job.seed}-${probe.key}`, probe.subtype)
   }
+  if (probe.kind === 'tokenizer-baseline') {
+    return TOKENIZER_BASELINE_PROMPT
+  }
   return buildTokenizerSample({
     chars: probe.targetChars ?? TOKENIZER_SAMPLE_CHARS,
-    nonce: `${job.seed}-${probe.key}`,
+    nonce: probe.nonce ?? `${job.seed}-${probe.key}`,
   })
 }
 
@@ -408,6 +425,40 @@ function buildTokenizerRow(probe) {
 }
 
 /**
+ * Build one tokenizer-baseline row.
+ * @param probe - probe metadata with a completed result.
+ * @returns summary row.
+ */
+function buildBaselineRow(probe) {
+  const result = probe.result
+  if (!result?.ok) return errorRow(probe)
+  if (!result.hasUsage) {
+    return {
+      key: probe.key,
+      kind: 'tokenizer-baseline',
+      label: probe.label,
+      status: 'no-usage',
+      flags: ['no_usage'],
+      severity: 'info',
+    }
+  }
+  return {
+    key: probe.key,
+    kind: 'tokenizer-baseline',
+    label: probe.label,
+    status: 'ok',
+    reported: { promptTotal: result.promptTotal },
+    reference: probe.reference?.ok && probe.reference.promptTotal > 0
+      ? { promptTotal: probe.reference.promptTotal }
+      : null,
+    referenceError: probe.referenceError ?? null,
+    flags: [],
+    severity: 'ok',
+    durationMs: result.durationMs,
+  }
+}
+
+/**
  * Analyze a finished fingerprint job and build the verdict, findings, rows,
  * and evidence summary.
  * @param job - finished fingerprint job.
@@ -415,12 +466,17 @@ function buildTokenizerRow(probe) {
  */
 export function analyzeFingerprintJob(job) {
   const claimedFamily = familyOfModel(job.model)
-  const rows = job.probes.map((probe) => (probe.kind === 'identity'
-    ? buildIdentityRow(probe, claimedFamily)
-    : buildTokenizerRow(probe)))
+  const rows = job.probes.map((probe) => {
+    if (probe.kind === 'identity') return buildIdentityRow(probe, claimedFamily)
+    if (probe.kind === 'tokenizer-baseline') return buildBaselineRow(probe)
+    return buildTokenizerRow(probe)
+  })
   const okRows = rows.filter((row) => row.status === 'ok')
   const identityRows = rows.filter((row) => row.kind === 'identity' && row.status === 'ok')
-  const tokenizerRow = rows.find((row) => row.kind === 'tokenizer') ?? null
+  const tokenizerRows = rows.filter((row) => row.kind === 'tokenizer')
+  const baselineRow = rows.find((row) => row.kind === 'tokenizer-baseline') ?? null
+  const baselineTarget = baselineRow?.status === 'ok' ? baselineRow.reported.promptTotal : 0
+  const baselineRef = baselineRow?.status === 'ok' && baselineRow.reference !== null ? baselineRow.reference.promptTotal : 0
 
   const findings = []
   const add = (id, severity, title, detail) => findings.push({ id, severity, title, detail })
@@ -481,6 +537,19 @@ export function analyzeFingerprintJob(job) {
     }
   }
 
+  const responseModels = [...new Set(envelopeRows
+    .map((row) => row.envelope.responseModel)
+    .filter((value) => typeof value === 'string' && value.length > 0)
+    .map((value) => normalizeModelId(value)))]
+  if (responseModels.length > 1) {
+    add(
+      'ENVELOPE_MODEL_INCONSISTENT',
+      'warn',
+      '不同探针返回的响应 model 不一致',
+      `多次请求返回了不同的响应 model：${responseModels.join('、')}。中转站可能在多个模型之间轮换路由。`,
+    )
+  }
+
   // --- Identity self-report ---
   if (identityRows.length > 0) {
     const mismatched = identityRows.filter((row) => row.flags.includes('family_mismatch'))
@@ -523,54 +592,94 @@ export function analyzeFingerprintJob(job) {
   }
 
   // --- Tokenizer calibration ---
-  if (tokenizerRow !== null) {
-    if (tokenizerRow.status !== 'ok') {
+  const tokenizerSamples = tokenizerRows.map((row) => {
+    if (row.status !== 'ok') {
+      return { row, adjusted: null, ratio: null, estimateRatio: null, flags: row.flags, severity: row.severity }
+    }
+    const target = Math.max(1, row.reported.promptTotal - baselineTarget)
+    const ref = row.reference !== null ? Math.max(1, row.reference.promptTotal - baselineRef) : null
+    const ratio = ref === null ? null : target / ref
+    const estimateRatio = target / Math.max(1, row.estimate.expected)
+    const classification = classifyInputCount(target, row.estimate)
+    const flags = [...classification.flags]
+    let severity = classification.severity
+    if (ratio !== null) {
+      if (ratio > REFERENCE_RATIO_HIGH || ratio < REFERENCE_RATIO_LOW) {
+        flags.push('reference_mismatch')
+        severity = 'critical'
+      } else if (severity !== 'critical') {
+        severity = 'ok'
+      }
+    }
+    return { row, adjusted: { target, ref }, ratio, estimateRatio, flags, severity }
+  })
+  const okTokenizer = tokenizerSamples.filter((sample) => sample.row.status === 'ok')
+  const referenceRatios = okTokenizer.map((sample) => sample.ratio).filter((value) => value !== null)
+  const medianRatio = median(referenceRatios)
+  const spread = referenceRatios.length > 1 ? Math.max(...referenceRatios) / Math.min(...referenceRatios) : null
+  const estimateRatios = okTokenizer.map((sample) => sample.estimateRatio)
+  const medianEstimateRatio = median(estimateRatios)
+  const estimateSpread = estimateRatios.length > 1 ? Math.max(...estimateRatios) / Math.min(...estimateRatios) : null
+
+  if (tokenizerRows.length > 0) {
+    if (okTokenizer.length === 0) {
+      const failed = tokenizerRows.find((row) => row.status !== 'ok')
       add(
         'TOKENIZER_INCOMPLETE',
         'info',
         '分词器校准未完成',
-        tokenizerRow.status === 'no-usage'
+        failed?.status === 'no-usage'
           ? '渠道未返回 usage，无法比较分词器计数。'
-          : tokenizerRow.error?.message ?? '探测失败。',
+          : failed?.error?.message ?? '探测失败。',
       )
-    } else if (tokenizerRow.reference !== null) {
-      const ratio = tokenizerRow.reference.ratio
-      if (tokenizerRow.reference.status !== 'ok') {
+    } else if (medianRatio !== null) {
+      const detail = `同一段校准文本（已扣除基线开销）：目标/参考渠道 token 比值中位数 ${formatRatio(medianRatio)}（各样本 ${referenceRatios.map((value) => formatRatio(value)).join(' / ')}）。同一模型的分词器应给出几乎相同的计数，差异超过 15% 说明上游很可能不是同一模型。`
+      if (medianRatio > REFERENCE_RATIO_HIGH || medianRatio < REFERENCE_RATIO_LOW) {
+        add('TOKENIZER_MISMATCH', 'critical', '分词器计数与参考渠道明显不同', detail)
+      } else {
+        add('TOKENIZER_MATCH', 'ok', '分词器计数与参考渠道一致', detail)
+      }
+      if (spread !== null && spread > TOKENIZER_SPREAD_INFO) {
         add(
-          'TOKENIZER_MISMATCH',
+          'TOKENIZER_UNSTABLE',
+          spread > TOKENIZER_SPREAD_WARN ? 'warn' : 'info',
+          '各样本的分词器比值波动较大',
+          `${referenceRatios.length} 个样本的比值最大/最小为 ${formatRatio(spread)}，可能中转改写了 token 计数或路由不稳定。`,
+        )
+      }
+    } else {
+      const impossible = okTokenizer.find((sample) => sample.flags.includes('impossible'))
+      const above = okTokenizer.find((sample) => sample.flags.includes('above'))
+      if (impossible !== undefined) {
+        add(
+          'TOKENIZER_IMPLAUSIBLE',
           'critical',
-          '分词器计数与参考渠道明显不同',
-          `同一段校准文本：目标上报 ${formatTokens(tokenizerRow.reported.promptTotal)} token，参考渠道 ${formatTokens(tokenizerRow.reference.promptTotal)} token，比值 ${formatRatio(ratio)}。同一模型的分词器应给出几乎相同的计数，差异超过 15% 说明上游很可能不是同一模型。`,
+          '分词器计数超过物理上限',
+          `校准文本 ${formatTokens(impossible.row.bytes)} 字节，扣除基线后上报 ${formatTokens(impossible.adjusted.target)} token，超过 UTF-8 字节上限。`,
+        )
+      } else if (above !== undefined) {
+        add(
+          'TOKENIZER_ABOVE',
+          'warn',
+          '分词器计数高于参考区间',
+          `校准文本 ${above.row.chars} 字符扣除基线后上报 ${formatTokens(above.adjusted.target)} token，约为期望值的 ${formatRatio(above.estimateRatio)}。未配置参考渠道，仅作粗略校验。`,
         )
       } else {
         add(
-          'TOKENIZER_MATCH',
+          'TOKENIZER_PLAUSIBLE',
           'ok',
-          '分词器计数与参考渠道一致',
-          `同一段校准文本：目标 ${formatTokens(tokenizerRow.reported.promptTotal)} token，参考渠道 ${formatTokens(tokenizerRow.reference.promptTotal)} token，比值 ${formatRatio(ratio)}。`,
+          '分词器计数落在合理区间',
+          `校准文本 ${okTokenizer[0].row.chars} 字符扣除基线后上报约 ${formatTokens(Math.round(median(okTokenizer.map((sample) => sample.adjusted.target)) ?? 0))} token（期望约 ${formatTokens(okTokenizer[0].row.estimate.expected)}）。未配置参考渠道，仅作粗略校验。`,
         )
       }
-    } else if (tokenizerRow.flags.includes('impossible')) {
-      add(
-        'TOKENIZER_IMPLAUSIBLE',
-        'critical',
-        '分词器计数超过物理上限',
-        `校准文本 ${formatTokens(tokenizerRow.bytes)} 字节，上报 ${formatTokens(tokenizerRow.reported.promptTotal)} token，超过 UTF-8 字节上限。`,
-      )
-    } else if (tokenizerRow.flags.includes('above')) {
-      add(
-        'TOKENIZER_ABOVE',
-        'warn',
-        '分词器计数高于参考区间',
-        `校准文本 ${tokenizerRow.chars} 字符上报 ${formatTokens(tokenizerRow.reported.promptTotal)} token，约为期望值的 ${formatRatio(tokenizerRow.ratio)}。未配置参考渠道，仅作粗略校验。`,
-      )
-    } else {
-      add(
-        'TOKENIZER_PLAUSIBLE',
-        'ok',
-        '分词器计数落在合理区间',
-        `校准文本 ${tokenizerRow.chars} 字符上报 ${formatTokens(tokenizerRow.reported.promptTotal)} token（期望约 ${formatTokens(tokenizerRow.estimate.expected)}）。未配置参考渠道，仅作粗略校验。`,
-      )
+      if (estimateSpread !== null && estimateSpread > TOKENIZER_SPREAD_INFO) {
+        add(
+          'TOKENIZER_UNSTABLE',
+          estimateSpread > TOKENIZER_SPREAD_WARN ? 'warn' : 'info',
+          '各样本的分词器计数波动较大',
+          `${estimateRatios.length} 个样本的计数/期望比值最大/最小为 ${formatRatio(estimateSpread)}，可能中转改写了 token 计数。`,
+        )
+      }
     }
   }
 
@@ -631,14 +740,37 @@ export function analyzeFingerprintJob(job) {
       reference: row.reference,
       flags: row.flags,
     })),
-    tokenizer: tokenizerRow === null ? null : {
-      status: tokenizerRow.status,
-      chars: tokenizerRow.chars ?? null,
-      bytes: tokenizerRow.bytes ?? null,
-      reported: tokenizerRow.reported ?? null,
-      estimate: tokenizerRow.estimate ?? null,
-      reference: tokenizerRow.reference ?? null,
-      flags: tokenizerRow.flags,
+    tokenizer: tokenizerRows.length === 0 ? null : {
+      status: okTokenizer.length === 0 ? tokenizerRows[0].status : 'ok',
+      chars: tokenizerRows[0].chars ?? null,
+      bytes: tokenizerRows[0].bytes ?? null,
+      reported: tokenizerRows[0].reported ?? null,
+      estimate: tokenizerRows[0].estimate ?? null,
+      reference: tokenizerRows[0].reference ?? null,
+      flags: tokenizerRows[0].flags,
+      baseline: baselineRow === null ? null : {
+        status: baselineRow.status,
+        reported: baselineRow.reported ?? null,
+        reference: baselineRow.reference ?? null,
+      },
+      medianRatio,
+      medianEstimateRatio,
+      spread,
+      samples: tokenizerSamples.map((sample) => ({
+        key: sample.row.key,
+        label: sample.row.label,
+        status: sample.row.status,
+        chars: sample.row.chars ?? null,
+        bytes: sample.row.bytes ?? null,
+        reported: sample.row.reported ?? null,
+        estimate: sample.row.estimate ?? null,
+        reference: sample.row.reference ?? null,
+        adjusted: sample.adjusted,
+        ratio: sample.ratio,
+        estimateRatio: sample.estimateRatio,
+        flags: sample.flags,
+        severity: sample.severity,
+      })),
     },
     envelope: {
       responseModel,
