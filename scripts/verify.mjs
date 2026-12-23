@@ -32,6 +32,23 @@ const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 if (pkg.name !== 'dsh-water-check') failures.push(`unexpected package name: ${pkg.name}`)
 if (pkg.dsh?.bundle?.patch !== './cordis.patch.yml') failures.push('package.json dsh.bundle.patch is wrong')
 if (pkg.exports?.['./client']?.default !== './lib/client.js') failures.push('package.json ./client export is wrong')
+const dshGo = pkg.dshGo
+if (dshGo === null || typeof dshGo !== 'object' || dshGo.v !== 1) {
+  failures.push('package.json dshGo manifest v1 is missing')
+} else {
+  if (!dshGo.contributes?.['composer.strip']?.some((entry) => entry.id === 'water-status' && entry.panel === 'water-check')) {
+    failures.push('package.json dshGo composer.strip entry is missing')
+  }
+  if (!dshGo.contributes?.panels?.some((entry) => entry.id === 'water-check')) {
+    failures.push('package.json dshGo panel entry is missing')
+  }
+  if (Buffer.byteLength(JSON.stringify(dshGo), 'utf8') > 16 * 1024) {
+    failures.push('package.json dshGo manifest exceeds 16 KiB')
+  }
+}
+if (!pkg.engines?.dsh?.includes('>=0.3.0-alpha.1 <0.4.0-0')) {
+  failures.push('package.json engines.dsh does not include the DSH 0.3 prerelease range')
+}
 
 const patch = await readFile(path.join(root, 'cordis.patch.yml'), 'utf8')
 if (!patch.includes('name: dsh-water-check')) failures.push('cordis.patch.yml does not name dsh-water-check')

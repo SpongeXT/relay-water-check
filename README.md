@@ -25,6 +25,16 @@ dsh plugin --profile web add "link:C:/path/to/dsh-water-check"
 
 然后打开左侧栏 **水分检测** 或输入框右下角的 **水分检测** 按钮。页面支持切换渠道/模型、选择思考档位（默认自动，优先 `off`）、查看实时进度与历史记录、复制文本报告。
 
+## 安装到 DSH Go（原生界面）
+
+在 DSH Go 的本机引擎终端（或电脑上的 DSH 终端）里把本目录装进 App 使用的 `web` profile，装完重启引擎：
+
+```sh
+dsh plugin --profile web add "link:/绝对路径/dsh-water-check"
+```
+
+之后输入框上方会出现「水分检测」状态条，点开是原生面板：选择渠道/模型，发起缓存寿命 TTL 或计费审计，查看进度、历史与报告，复制或删除记录。高级参数（参考渠道、超时、载荷长度等）仍可通过网页版或 CLI 使用；网页界面在网页版继续照旧显示。
+
 ## 通用 CLI
 
 需要 Node.js ≥ 22（使用内置 `fetch`），无运行时依赖：
@@ -103,6 +113,8 @@ npm run verify       # 包结构 / manifest / bundle 检查
 lib/index.js              Host 插件入口（路由 + 持久化任务管理器）
 lib/client.js             构建产物（不要手改）
 src/core/options.mjs      默认值、范围校验、思考档位选择
+src/core/catalog.mjs      渠道/模型目录与思考档位解析
+src/core/dshgo.mjs        DSH Go 原生状态条、面板、表单动作与视图
 src/core/payload.mjs      可复现探针载荷（nonce 模板、内容样例）
 src/core/token-estimate.mjs 本地参考区间与物理上限
 src/core/probe-call.mjs   通过 ctx.llm 发单次探针

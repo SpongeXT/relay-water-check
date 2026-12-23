@@ -1,6 +1,6 @@
 {
   "name": "dsh-water-check",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DeepSeek Harness plugin: measure relay prompt-cache lifetime (TTL) and audit token billing for inflated multipliers.",
   "license": "MIT",
   "type": "module",
@@ -39,7 +39,7 @@
   ],
   "engines": {
     "node": ">=22.0.0",
-    "dsh": ">=0.2.2-rc.5 <0.4.0"
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0"
   },
   "dsh": {
     "manifestVersion": 1,
@@ -54,6 +54,42 @@
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "水分检测",
+      "en": "Water Check"
+    },
+    "icon": "chart",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "water-status",
+          "icon": "chart",
+          "text": {
+            "zh": "水分检测",
+            "en": "Water Check"
+          },
+          "panel": "water-check"
+        }
+      ],
+      "panels": [
+        {
+          "id": "water-check",
+          "title": {
+            "zh": "水分检测",
+            "en": "Water Check"
+          },
+          "icon": "chart",
+          "placement": [
+            "session.tab",
+            "features"
+          ],
+          "presentation": "sheet"
+        }
       ]
     }
   },

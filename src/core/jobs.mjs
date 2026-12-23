@@ -97,6 +97,7 @@ export class JobManager {
     this.activeId = null
     this.controllers = new Map()
     this.runs = new Map()
+    this.listeners = new Set()
     this.saveChain = Promise.resolve()
     this.disposed = false
     this.loaded = false
@@ -137,6 +138,32 @@ export class JobManager {
       })
     }
     return this
+  }
+
+  /**
+   * Subscribe to job state changes.
+   * @param listener - called synchronously after a state change.
+   * @returns unsubscribe function.
+   */
+  subscribe(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /**
+   * Notify subscribers without letting one failure break the rest.
+   */
+  notify() {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener()
+      } catch (error) {
+        this.logger?.warn?.('dsh-water-check: job listener failed', error)
+      }
+    }
   }
 
   /**
@@ -325,7 +352,10 @@ export class JobManager {
   cancel(id) {
     const job = this.jobs.find((entry) => entry.id === id)
     if (job === undefined) throw new JobError('NOT_FOUND', '任务不存在', 404)
-    if (job.status === 'running') this.controllers.get(id)?.abort('cancel')
+    if (job.status === 'running') {
+      this.controllers.get(id)?.abort('cancel')
+      this.notify()
+    }
     return clone(job)
   }
 
@@ -375,6 +405,7 @@ export class JobManager {
     }).catch((error) => {
       this.logger?.warn?.('dsh-water-check: persist failed', error)
     })
+    this.notify()
     return this.saveChain
   }
 

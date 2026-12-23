@@ -13,6 +13,7 @@
  * @module dsh-water-check/routes
  */
 
+import { buildCatalog, firstRoute, resolveEfforts } from './catalog.mjs'
 import { HttpError, guard, readJson, writeJson } from './http.mjs'
 import { JobError } from './jobs.mjs'
 import { OptionError, pickReasoningEffort } from './options.mjs'
@@ -58,60 +59,6 @@ function writeError(res, error) {
 }
 
 /**
- * Resolve declared reasoning effort ids for a model.
- * @param llm - host LLM runtime.
- * @param provider - provider route id.
- * @param model - model id.
- * @returns effort ids in model order.
- */
-async function resolveEfforts(llm, provider, model) {
-  try {
-    if (typeof llm.resolveModelInfo !== 'function') return []
-    const info = await llm.resolveModelInfo(provider, model)
-    const efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : []
-    return efforts
-      .map((effort) => (typeof effort === 'string'
-        ? { id: effort, name: effort }
-        : { id: effort?.id, name: effort?.name ?? effort?.id }))
-      .filter((effort) => typeof effort.id === 'string' && effort.id.length > 0)
-  } catch {
-    return []
-  }
-}
-
-/**
- * Build the provider/model catalog.
- * @param ctx - host context.
- * @returns provider entries.
- */
-async function buildCatalog(ctx) {
-  const providers = []
-  for (const entry of ctx.llm.listProviders()) {
-    try {
-      const models = await ctx.llm.listModels(entry.id)
-      const described = []
-      for (const model of models) {
-        const efforts = await resolveEfforts(ctx.llm, entry.id, model.id)
-        described.push({
-          id: model.id,
-          name: model.name ?? model.id,
-          ...(efforts.length === 0 ? {} : { reasoning: { efforts } }),
-        })
-      }
-      providers.push({ id: entry.id, name: entry.name ?? entry.id, models: described })
-    } catch (error) {
-      providers.push({
-        id: entry.id,
-        name: entry.name ?? entry.id,
-        models: [],
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-  return providers
-}
-
-/**
  * Handle GET /catalog.
  * @param ctx - host context.
  * @param req - incoming request.
@@ -121,13 +68,7 @@ async function handleCatalog(ctx, req, res) {
   if (!guard(ctx, req, res, 'GET')) return
   try {
     const providers = await buildCatalog(ctx)
-    let defaultRoute = null
-    for (const provider of providers) {
-      if (provider.models.length > 0) {
-        defaultRoute = { provider: provider.id, model: provider.models[0].id }
-        break
-      }
-    }
+    const defaultRoute = firstRoute(providers)
     writeJson(res, 200, { ok: true, providers, defaultRoute })
   } catch (error) {
     writeError(res, error)
