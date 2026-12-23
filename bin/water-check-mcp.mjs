@@ -10,10 +10,11 @@
 import { readFileSync } from 'node:fs'
 import readline from 'node:readline'
 import { analyzeAuditJob, buildAuditProbeItems, executeAuditJob } from '../src/core/audit.mjs'
+import { analyzeFingerprintJob, buildFingerprintProbeItems, executeFingerprintJob } from '../src/core/fingerprint.mjs'
 import { defaultSleep } from '../src/core/jobs.mjs'
-import { normalizeAuditOptions, normalizeTtlOptions } from '../src/core/options.mjs'
+import { normalizeAuditOptions, normalizeFingerprintOptions, normalizeTtlOptions } from '../src/core/options.mjs'
 import { randomToken } from '../src/core/payload.mjs'
-import { buildAuditReport, buildTtlReport } from '../src/core/report.mjs'
+import { buildAuditReport, buildFingerprintReport, buildTtlReport } from '../src/core/report.mjs'
 import { buildTtlPlanItems, executeTtlJob, inferTtlSummary } from '../src/core/ttl.mjs'
 import { createHttpCall, normalizeProtocol } from '../src/standalone/transport.mjs'
 
@@ -22,10 +23,11 @@ const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05']
 const PROTOCOL_ENUM = ['openai-completions', 'openai-responses', 'anthropic-messages']
 const INPUT_TYPE_ENUM = ['en', 'zh', 'code', 'json']
 
-const INSTRUCTIONS = `water-check measures relay prompt-cache lifetime (TTL) and audits token billing for inflated multipliers.
+const INSTRUCTIONS = `water-check measures relay prompt-cache lifetime (TTL), audits token billing for inflated multipliers, and fingerprints whether the relay serves the claimed model.
 Use water_check_ttl to probe cache lifetime at chosen second offsets (default 60,300,900; this waits in real time).
 Use water_check_audit to compare reported input/output/cache token counts against physical bounds, optional reference channel, and claimed multiplier.
-Both tools send real billable requests. Configure WATER_CHECK_API_KEY (and optionally WATER_CHECK_BASE_URL, WATER_CHECK_MODEL, WATER_CHECK_PROTOCOL) in the MCP server env, or pass baseUrl/model/apiKeyEnv per call.`
+Use water_check_fingerprint to compare the response model/id envelope, model identity self-report, and tokenizer counts (against an optional reference channel) with the claimed model.
+All tools send real billable requests. Configure WATER_CHECK_API_KEY (and optionally WATER_CHECK_BASE_URL, WATER_CHECK_MODEL, WATER_CHECK_PROTOCOL) in the MCP server env, or pass baseUrl/model/apiKeyEnv per call.`
 
 const TOOLS = [
   {
@@ -78,6 +80,29 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'water_check_fingerprint',
+    description: 'Check whether the relay actually serves the claimed model: response model/id envelope, identity self-report, and tokenizer calibration (against an optional reference channel). Sends real billable requests; returns a text report.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        protocol: { type: 'string', enum: PROTOCOL_ENUM, description: 'Endpoint protocol. Defaults to WATER_CHECK_PROTOCOL or openai-completions.' },
+        baseUrl: { type: 'string', description: 'API base URL, e.g. https://relay.example.com/v1. Defaults to WATER_CHECK_BASE_URL.' },
+        model: { type: 'string', description: 'Model id. Defaults to WATER_CHECK_MODEL.' },
+        apiKeyEnv: { type: 'string', description: 'Environment variable holding the API key. Defaults to WATER_CHECK_API_KEY.' },
+        reasoningEffort: { type: 'string', description: 'Optional reasoning effort id (e.g. off, low, high).' },
+        timeout: { type: 'number', minimum: 10, maximum: 300, description: 'Per-request timeout in seconds. Default 120.' },
+        includeIdentity: { type: 'boolean', description: 'Run identity self-report probes. Default true.' },
+        includeTokenizer: { type: 'boolean', description: 'Run the tokenizer calibration probe. Default true.' },
+        referenceBaseUrl: { type: 'string', description: 'Optional reference channel base URL (official/trusted same model).' },
+        referenceModel: { type: 'string', description: 'Optional reference channel model id.' },
+        referenceProtocol: { type: 'string', enum: PROTOCOL_ENUM, description: 'Reference channel protocol. Defaults to target protocol.' },
+        referenceApiKeyEnv: { type: 'string', description: 'Environment variable holding the reference API key. Defaults to WATER_CHECK_REFERENCE_API_KEY.' },
+        anthropicCache: { type: 'boolean', description: 'Attach cache_control for anthropic-messages. Default true.' },
+      },
+      additionalProperties: false,
+    },
+  },
 ]
 
 function send(message) {
@@ -117,7 +142,7 @@ function progressCounts(job) {
   }
   const probes = Array.isArray(job.probes) ? job.probes : []
   const done = probes.filter((probe) => probe.phase === 'done' || probe.phase === 'error').length
-  return { done, total: probes.length, label: '审计' }
+  return { done, total: probes.length, label: job.kind === 'fingerprint' ? '指纹' : '审计' }
 }
 
 function createProgressReporter(progressToken) {
@@ -179,17 +204,26 @@ async function runJob(kind, args, { signal, onProgress }) {
       if (refKey.value.length === 0) throw new Error(`参考渠道缺少 API Key：设置环境变量 ${refKey.name} 或通过 referenceApiKeyEnv 指定`)
       reference = { provider: 'reference', model: refModel, protocol: refProtocol, baseURL: refBase, apiKey: refKey.value }
     }
-    options = normalizeAuditOptions({
-      inputTypes: args.inputTypes,
-      sizes: args.sizes,
-      includeOutput: args.includeOutput,
-      includeCache: args.includeCache,
-      maxTokens: args.maxTokens,
-      outputMaxTokens: args.outputMaxTokens,
-      timeout,
-      claimedMultiplier: args.claimedMultiplier,
-      reference: reference === null ? null : { provider: reference.provider, model: reference.model },
-    })
+    if (kind === 'audit') {
+      options = normalizeAuditOptions({
+        inputTypes: args.inputTypes,
+        sizes: args.sizes,
+        includeOutput: args.includeOutput,
+        includeCache: args.includeCache,
+        maxTokens: args.maxTokens,
+        outputMaxTokens: args.outputMaxTokens,
+        timeout,
+        claimedMultiplier: args.claimedMultiplier,
+        reference: reference === null ? null : { provider: reference.provider, model: reference.model },
+      })
+    } else {
+      options = normalizeFingerprintOptions({
+        includeIdentity: args.includeIdentity,
+        includeTokenizer: args.includeTokenizer,
+        timeout,
+        reference: reference === null ? null : { provider: reference.provider, model: reference.model },
+      })
+    }
   }
 
   const anthropicCache = args.anthropicCache !== false
@@ -225,7 +259,9 @@ async function runJob(kind, args, { signal, onProgress }) {
     report: null,
     ...(kind === 'ttl'
       ? { items: buildTtlPlanItems(options) }
-      : { probes: buildAuditProbeItems(options, seed) }),
+      : kind === 'audit'
+        ? { probes: buildAuditProbeItems(options, seed) }
+        : { probes: buildFingerprintProbeItems(options, seed) }),
   }
 
   const deps = {
@@ -239,7 +275,8 @@ async function runJob(kind, args, { signal, onProgress }) {
   }
   onProgress?.(job)
   if (kind === 'ttl') await executeTtlJob(job, deps)
-  else await executeAuditJob(job, deps)
+  else if (kind === 'audit') await executeAuditJob(job, deps)
+  else await executeFingerprintJob(job, deps)
   job.finishedAt = Date.now()
   if (signal?.aborted) {
     job.status = 'cancelled'
@@ -250,9 +287,12 @@ async function runJob(kind, args, { signal, onProgress }) {
   if (kind === 'ttl') {
     job.summary = inferTtlSummary(job)
     job.report = buildTtlReport(job, job.summary)
-  } else {
+  } else if (kind === 'audit') {
     job.summary = analyzeAuditJob(job)
     job.report = buildAuditReport(job, job.summary)
+  } else {
+    job.summary = analyzeFingerprintJob(job)
+    job.report = buildFingerprintReport(job, job.summary)
   }
   return job
 }
@@ -260,11 +300,11 @@ async function runJob(kind, args, { signal, onProgress }) {
 async function handleToolCall(id, params, activeControllers) {
   const name = params?.name
   const args = params?.arguments !== null && typeof params?.arguments === 'object' ? params.arguments : {}
-  if (name !== 'water_check_ttl' && name !== 'water_check_audit') {
+  const kind = name === 'water_check_ttl' ? 'ttl' : name === 'water_check_audit' ? 'audit' : name === 'water_check_fingerprint' ? 'fingerprint' : null
+  if (kind === null) {
     sendError(id, -32602, `Unknown tool: ${String(name)}`)
     return
   }
-  const kind = name === 'water_check_ttl' ? 'ttl' : 'audit'
   const controller = new AbortController()
   activeControllers.set(id, controller)
   const progressToken = params?._meta?.progressToken

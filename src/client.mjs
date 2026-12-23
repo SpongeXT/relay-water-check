@@ -58,6 +58,14 @@ const DEFAULT_AUDIT_FORM = {
   referenceModel: '',
 }
 
+const DEFAULT_FINGERPRINT_FORM = {
+  includeIdentity: true,
+  includeTokenizer: true,
+  timeout: 120,
+  referenceProvider: '',
+  referenceModel: '',
+}
+
 const CONCLUSION_LABELS = {
   bracket: '寿命区间已测得',
   'at-least': '至少存活',
@@ -72,6 +80,21 @@ const VERDICT_LABELS = {
   suspect: '发现可疑项',
   inflated: '检测到水分',
   inconclusive: '无法判定',
+  match: '指纹一致',
+  suspicious: '指纹可疑',
+  mismatch: '指纹不符',
+}
+
+const KIND_LABELS = {
+  ttl: '缓存寿命',
+  audit: '计费审计',
+  fingerprint: '模型指纹',
+}
+
+const KIND_TONES = {
+  ttl: 'info',
+  audit: 'warn',
+  fingerprint: 'good',
 }
 
 const STATUS_LABELS = {
@@ -112,6 +135,7 @@ function saveStored(storage, state) {
       reasoning: state.reasoning,
       ttl: state.ttlForm,
       audit: state.auditForm,
+      fingerprint: state.fingerprintForm,
     }))
   } catch {
     // Private mode or quota: the page still works without persistence.
@@ -232,8 +256,10 @@ export function createController(options = {}) {
     tab: 'ttl',
     ttlForm: { ...DEFAULT_TTL_FORM, ...(stored.ttl !== null && typeof stored.ttl === 'object' ? stored.ttl : {}) },
     auditForm: { ...DEFAULT_AUDIT_FORM, ...(stored.audit !== null && typeof stored.audit === 'object' ? stored.audit : {}) },
+    fingerprintForm: { ...DEFAULT_FINGERPRINT_FORM, ...(stored.fingerprint !== null && typeof stored.fingerprint === 'object' ? stored.fingerprint : {}) },
     activeTtl: null,
     activeAudit: null,
+    activeFingerprint: null,
     history: [],
     selectedJob: null,
     error: null,
@@ -356,7 +382,7 @@ export function createController(options = {}) {
   }
 
   function setTab(tab) {
-    if (tab === 'ttl' || tab === 'audit' || tab === 'history') setState({ tab })
+    if (tab === 'ttl' || tab === 'audit' || tab === 'fingerprint' || tab === 'history') setState({ tab })
   }
 
   function setTtlForm(patch) {
@@ -365,6 +391,10 @@ export function createController(options = {}) {
 
   function setAuditForm(patch) {
     setState({ auditForm: { ...state.auditForm, ...patch }, error: null })
+  }
+
+  function setFingerprintForm(patch) {
+    setState({ fingerprintForm: { ...state.fingerprintForm, ...patch }, error: null })
   }
 
   function clearError() {
@@ -380,6 +410,7 @@ export function createController(options = {}) {
     const running = state.history.some((entry) => entry.status === 'running')
       || state.activeTtl?.status === 'running'
       || state.activeAudit?.status === 'running'
+      || state.activeFingerprint?.status === 'running'
     if (running) {
       if (pollTimer === null) {
         pollTimer = setInterval(() => {
@@ -400,7 +431,7 @@ export function createController(options = {}) {
     for (const entry of jobs) {
       if (entry.status === 'running') idsToFetch.add(entry.id)
     }
-    for (const active of [state.activeTtl, state.activeAudit]) {
+    for (const active of [state.activeTtl, state.activeAudit, state.activeFingerprint]) {
       if (active === null) continue
       const entry = jobs.find((item) => item.id === active.id)
       if (entry !== undefined && entry.status !== 'running'
@@ -411,14 +442,17 @@ export function createController(options = {}) {
     if (options.loadLatest === true) {
       const latestTtl = jobs.find((entry) => entry.kind === 'ttl')
       const latestAudit = jobs.find((entry) => entry.kind === 'audit')
+      const latestFingerprint = jobs.find((entry) => entry.kind === 'fingerprint')
       if (latestTtl !== undefined && state.activeTtl === null) idsToFetch.add(latestTtl.id)
       if (latestAudit !== undefined && state.activeAudit === null) idsToFetch.add(latestAudit.id)
+      if (latestFingerprint !== undefined && state.activeFingerprint === null) idsToFetch.add(latestFingerprint.id)
     }
     for (const id of idsToFetch) {
       try {
         const job = await fetchJob(id)
         if (job.kind === 'ttl') patch.activeTtl = job
-        else patch.activeAudit = job
+        else if (job.kind === 'audit') patch.activeAudit = job
+        else patch.activeFingerprint = job
       } catch {
         // A vanished job simply stops updating.
       }
@@ -476,13 +510,34 @@ export function createController(options = {}) {
     }
   }
 
+  function fingerprintBody() {
+    const form = state.fingerprintForm
+    const providerId = selectedProvider()?.id
+    const modelId = selectedModel()?.id
+    if (!providerId || !modelId) throw new Error('请选择渠道和模型')
+    const hasReference = typeof form.referenceProvider === 'string' && form.referenceProvider.length > 0
+      && typeof form.referenceModel === 'string' && form.referenceModel.length > 0
+    return {
+      kind: 'fingerprint',
+      provider: providerId,
+      model: modelId,
+      reasoning: state.reasoning || undefined,
+      options: {
+        includeIdentity: form.includeIdentity === true,
+        includeTokenizer: form.includeTokenizer === true,
+        timeout: Number(form.timeout),
+        reference: hasReference ? { provider: form.referenceProvider, model: form.referenceModel } : null,
+      },
+    }
+  }
+
   async function startJob(kind) {
     if (state.busy) return
     setState({ busy: true, error: null })
     try {
-      const body = kind === 'ttl' ? ttlBody() : auditBody()
+      const body = kind === 'ttl' ? ttlBody() : kind === 'audit' ? auditBody() : fingerprintBody()
       const payload = await requestJson(fetchImpl, API.start, { method: 'POST', body })
-      setState(kind === 'ttl' ? { activeTtl: payload.job } : { activeAudit: payload.job })
+      setState(kind === 'ttl' ? { activeTtl: payload.job } : kind === 'audit' ? { activeAudit: payload.job } : { activeFingerprint: payload.job })
       await refreshJobs()
     } catch (error) {
       setState({ error: error instanceof Error ? error.message : String(error) })
@@ -509,6 +564,7 @@ export function createController(options = {}) {
       const patch = {}
       if (state.activeTtl?.id === id) patch.activeTtl = null
       if (state.activeAudit?.id === id) patch.activeAudit = null
+      if (state.activeFingerprint?.id === id) patch.activeFingerprint = null
       if (state.selectedJob?.id === id) patch.selectedJob = null
       setState(patch)
       await refreshJobs()
@@ -554,9 +610,11 @@ export function createController(options = {}) {
     setTab,
     setTtlForm,
     setAuditForm,
+    setFingerprintForm,
     clearError,
     startTtl: () => startJob('ttl'),
     startAudit: () => startJob('audit'),
+    startFingerprint: () => startJob('fingerprint'),
     cancelJob,
     removeJob,
     selectHistoryJob,
@@ -1057,6 +1115,159 @@ function AuditTab({ state, controller }) {
   )
 }
 
+function FingerprintResultCard({ job }) {
+  const summary = job.summary
+  if (summary === null || summary === undefined) return null
+  const tone = summary.verdict === 'match' ? 'good' : summary.verdict === 'mismatch' ? 'bad' : summary.verdict === 'suspicious' ? 'warn' : 'muted'
+  const severityTone = (severity) => (severity === 'critical' ? 'bad' : severity === 'warn' ? 'warn' : severity === 'ok' ? 'good' : 'muted')
+  const severityLabel = { critical: '严重', warn: '可疑', info: '提示', ok: '正常' }
+  const identityRows = summary.rows.filter((row) => row.kind === 'identity')
+  const tokenizerRow = summary.rows.find((row) => row.kind === 'tokenizer')
+  const envelope = summary.envelope ?? {}
+  return h('div', { className: 'dsh-wc-card' },
+    h('div', { className: 'dsh-wc-card-title' },
+      h('span', null, '指纹结论'),
+      h(Badge, { tone }, VERDICT_LABELS[summary.verdict] ?? summary.verdict),
+    ),
+    h('div', { className: 'dsh-wc-headline' }, summary.headline),
+    h('div', { className: 'dsh-wc-kpis' },
+      h('div', { className: 'dsh-wc-kpi' },
+        h('span', { className: 'dsh-wc-kpi-label' }, '标称模型家族'),
+        h('span', { className: 'dsh-wc-kpi-value' }, summary.claimedFamily ?? '未知'),
+      ),
+      h('div', { className: 'dsh-wc-kpi' },
+        h('span', { className: 'dsh-wc-kpi-label' }, '响应 model 字段'),
+        h('span', { className: 'dsh-wc-kpi-value' }, envelope.responseModel ?? '—'),
+        h('span', { className: 'dsh-wc-hint' }, envelope.responseId ? `id ${envelope.responseId}` : '未取得响应包络'),
+      ),
+      h('div', { className: 'dsh-wc-kpi' },
+        h('span', { className: 'dsh-wc-kpi-label' }, '分词器对比'),
+        h('span', { className: 'dsh-wc-kpi-value' }, tokenizerRow?.reference ? formatRatio(tokenizerRow.reference.ratio) : tokenizerRow?.status === 'ok' ? formatRatio(tokenizerRow.ratio) : '—'),
+        h('span', { className: 'dsh-wc-hint' }, tokenizerRow?.reference ? '目标 / 参考渠道' : '上报 / 期望'),
+      ),
+      h('div', { className: 'dsh-wc-kpi' },
+        h('span', { className: 'dsh-wc-kpi-label' }, '请求 / 耗时'),
+        h('span', { className: 'dsh-wc-kpi-value' }, `${summary.stats.requests} 次`),
+        h('span', { className: 'dsh-wc-hint' }, `prompt ${formatTokens(summary.stats.promptTokens)} · 输出 ${formatTokens(summary.stats.outputTokens)} · ${formatDuration(summary.stats.durationSeconds)}`),
+      ),
+    ),
+    h('div', { className: 'dsh-wc-findings' }, summary.findings.map((finding) => h('div', { key: finding.id, className: 'dsh-wc-finding' },
+      h(Badge, { tone: severityTone(finding.severity) }, severityLabel[finding.severity] ?? finding.severity),
+      h('div', null,
+        h('div', { className: 'dsh-wc-finding-title' }, finding.title),
+        h('div', { className: 'dsh-wc-detail' }, finding.detail),
+      ),
+    ))),
+    identityRows.length === 0 ? null : h('div', { className: 'dsh-wc-table-wrap' },
+      h('table', { className: 'dsh-wc-table' },
+        h('thead', null, h('tr', null, ['身份探针', '模型回复', '识别家族', '参考渠道回复', '判定'].map((label) => h('th', { key: label }, label)))),
+        h('tbody', null, identityRows.map((row) => h('tr', { key: row.key },
+          h('td', null, row.label),
+          row.status === 'ok' ? h('td', null, row.text || '（空）') : h('td', { className: 'dsh-wc-muted' }, `失败：${row.error?.message ?? ''}`),
+          row.status === 'ok' ? h('td', null, row.family ?? '未知') : h('td', null, '—'),
+          row.status === 'ok' && row.reference ? h('td', null, `${row.reference.text || '（空）'}（${row.reference.family ?? '未知'}）`) : h('td', null, '—'),
+          h('td', null, row.status === 'ok' ? (row.flags.length === 0 ? h(Badge, { tone: 'good' }, '正常') : h(Badge, { tone: severityTone(row.severity) }, row.flags.join(', '))) : '—'),
+        ))),
+      ),
+    ),
+    tokenizerRow === undefined ? null : h('div', { className: 'dsh-wc-detail' },
+      tokenizerRow.status === 'ok'
+        ? `分词器校准：${tokenizerRow.chars} 字符上报 ${formatTokens(tokenizerRow.reported.promptTotal)} token（期望约 ${formatTokens(tokenizerRow.estimate.expected)}）${tokenizerRow.reference ? `；参考渠道 ${formatTokens(tokenizerRow.reference.promptTotal)} token（比值 ${formatRatio(tokenizerRow.reference.ratio)}）` : ''}`
+        : `分词器校准：${tokenizerRow.status === 'no-usage' ? '无 usage' : `失败 ${tokenizerRow.error?.message ?? ''}`}`,
+    ),
+    job.report ? h(ReportBlock, { text: job.report }) : null,
+  )
+}
+
+function FingerprintTab({ state, controller }) {
+  const provider = controller.selectedProvider()
+  const model = controller.selectedModel()
+  const job = state.activeFingerprint
+  const running = job?.status === 'running'
+  const form = state.fingerprintForm
+  const providers = state.catalog?.providers ?? []
+  const referenceProvider = providers.find((entry) => entry.id === form.referenceProvider) ?? null
+  const hasReference = typeof form.referenceProvider === 'string' && form.referenceProvider.length > 0
+    && typeof form.referenceModel === 'string' && form.referenceModel.length > 0
+  const probeCount = (form.includeIdentity ? 2 : 0) + (form.includeTokenizer ? 1 : 0)
+  return h(React.Fragment, null,
+    h('div', { className: 'dsh-wc-card' },
+      h('div', { className: 'dsh-wc-card-title' }, '模型指纹检测设置'),
+      h('div', { className: 'dsh-wc-row' },
+        h(Check, { checked: form.includeIdentity, disabled: running, label: '身份自述探针（模型名 / 开发方）', onChange: (value) => controller.setFingerprintForm({ includeIdentity: value }) }),
+        h(Check, { checked: form.includeTokenizer, disabled: running, label: '分词器校准探针（同一段文本对比 token 计数）', onChange: (value) => controller.setFingerprintForm({ includeTokenizer: value }) }),
+        h(Field, { label: '单次超时（秒）' },
+          h('input', { className: 'dsh-wc-input', type: 'number', min: 10, max: 300, disabled: running, value: form.timeout, onChange: (event) => controller.setFingerprintForm({ timeout: Number(event.target.value) }) }),
+        ),
+      ),
+      h('div', { className: 'dsh-wc-row' },
+        h(Field, { label: '参考渠道（可选，建议同模型官方/可信渠道）', hint: '逐条对比身份自述与分词器计数；没有参考渠道时只凭响应元数据与自述判断' },
+          h('div', { className: 'dsh-wc-row', style: { gap: '8px' } },
+            h('select', {
+              className: 'dsh-wc-select',
+              disabled: running,
+              value: form.referenceProvider ?? '',
+              onChange: (event) => controller.setFingerprintForm({ referenceProvider: event.target.value, referenceModel: '' }),
+            },
+            h('option', { value: '' }, '不使用参考渠道'),
+            selectOptionsForProviders(providers).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+            ),
+            h('select', {
+              className: 'dsh-wc-select',
+              disabled: running || referenceProvider === null,
+              value: form.referenceModel ?? '',
+              onChange: (event) => controller.setFingerprintForm({ referenceModel: event.target.value }),
+            },
+            h('option', { value: '' }, referenceProvider === null ? '先选参考渠道' : '选择参考模型'),
+            modelsOptionsFor(referenceProvider).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+            ),
+          ),
+        ),
+      ),
+      h('div', { className: 'dsh-wc-actions' },
+        h('button', {
+          type: 'button',
+          className: 'dsh-wc-btn dsh-wc-btn-primary',
+          disabled: running || state.busy || provider === null || model === null,
+          onClick: () => void controller.startFingerprint(),
+        }, state.busy ? '提交中…' : '开始模型指纹检测'),
+        running ? h('button', { type: 'button', className: 'dsh-wc-btn dsh-wc-btn-danger', onClick: () => void controller.cancelJob(job.id) }, '停止检测') : null,
+        h('span', { className: 'dsh-wc-hint' }, `预计 ${probeCount} 次目标请求${hasReference ? ` + ${probeCount} 次参考请求` : ''}；响应 model / id 字段仅 CLI 与 MCP 通道可核对`),
+      ),
+    ),
+    job === null ? h('div', { className: 'dsh-wc-empty' }, '还没有模型指纹检测记录。选择渠道和模型后点击「开始模型指纹检测」。') : h(React.Fragment, null,
+      h('div', { className: 'dsh-wc-card' },
+        h('div', { className: 'dsh-wc-card-title' },
+          h('span', null, '当前 / 最近任务'),
+          h(StatusBadge, { status: job.status }),
+          h('span', { className: 'dsh-wc-muted' }, `${job.providerName ?? job.provider} / ${job.modelName ?? job.model}`),
+          h('span', { className: 'dsh-wc-muted' }, formatTime(job.createdAt)),
+        ),
+        job.error && job.status !== 'done' ? h('div', { className: 'dsh-wc-error' }, `${job.error.code ?? ''}：${job.error.message ?? ''}`) : null,
+        h('div', { className: 'dsh-wc-table-wrap' },
+          h('table', { className: 'dsh-wc-table' },
+            h('thead', null, h('tr', null, ['探针', '状态', '上报 prompt', '上报 output', '参考 prompt', '说明'].map((label) => h('th', { key: label }, label)))),
+            h('tbody', null, job.probes.map((probe) => {
+              const result = probe.result
+              const statusTone = !result ? (probe.phase === 'probing' ? 'info' : 'muted') : result.ok ? 'good' : 'bad'
+              const statusText = !result ? (probe.phase === 'probing' ? '请求中…' : '等待') : result.ok ? '完成' : `失败：${result.error?.message ?? ''}`
+              return h('tr', { key: probe.key },
+                h('td', null, probe.label),
+                h('td', null, h(Badge, { tone: statusTone }, statusText)),
+                h('td', { className: 'dsh-wc-num' }, result?.ok ? formatTokens(result.promptTotal) : '—'),
+                h('td', { className: 'dsh-wc-num' }, result?.ok ? formatTokens(result.outputTokens) : '—'),
+                h('td', { className: 'dsh-wc-num' }, probe.reference?.ok ? formatTokens(probe.reference.promptTotal) : '—'),
+                h('td', { className: 'dsh-wc-muted' }, result?.ok ? (probe.kind === 'identity' ? (result.textPreview ?? '').slice(0, 80) : `响应 model ${result.responseModel ?? '—'}`) : ''),
+              )
+            })),
+          ),
+        ),
+      ),
+      h(FingerprintResultCard, { job }),
+    ),
+  )
+}
+
 function HistoryTab({ state, controller }) {
   const jobs = state.history
   const selected = state.selectedJob
@@ -1066,7 +1277,7 @@ function HistoryTab({ state, controller }) {
       jobs.length === 0 ? h('div', { className: 'dsh-wc-empty' }, '暂无历史记录。') : jobs.map((entry) => h('div', { key: entry.id, className: 'dsh-wc-history-row' },
         h('div', { className: 'dsh-wc-history-main' },
           h('div', { className: 'dsh-wc-history-title' },
-            h(Badge, { tone: entry.kind === 'ttl' ? 'info' : 'warn' }, entry.kind === 'ttl' ? '缓存寿命' : '计费审计'),
+            h(Badge, { tone: KIND_TONES[entry.kind] ?? 'muted' }, KIND_LABELS[entry.kind] ?? entry.kind),
             ' ',
             `${entry.providerName ?? entry.provider} / ${entry.modelName ?? entry.model}`,
           ),
@@ -1100,7 +1311,7 @@ function PanelPage({ controller }) {
     void controller.ensureCatalog()
   }, [controller])
   const [, setTick] = React.useState(0)
-  const anyRunning = state.activeTtl?.status === 'running' || state.activeAudit?.status === 'running'
+  const anyRunning = state.activeTtl?.status === 'running' || state.activeAudit?.status === 'running' || state.activeFingerprint?.status === 'running'
   React.useEffect(() => {
     if (!anyRunning) return undefined
     const timer = setInterval(() => setTick((value) => value + 1), 1000)
@@ -1115,6 +1326,7 @@ function PanelPage({ controller }) {
   const tabs = [
     ['ttl', '缓存寿命'],
     ['audit', '计费水分'],
+    ['fingerprint', '模型指纹'],
     ['history', `历史${state.history.length > 0 ? `（${state.history.length}）` : ''}`],
   ]
 
@@ -1123,7 +1335,7 @@ function PanelPage({ controller }) {
       h('header', { className: 'dsh-wc-header' },
         h('div', null,
           h('h1', { className: 'dsh-wc-title' }, '中转站水分检测'),
-          h('p', { className: 'dsh-wc-subtitle' }, '实测提示词缓存寿命（TTL 区间）+ 审计 token 计费水分与等效倍率。探测只走本页接口，不改会话模型，也不读取或打印 API Key。'),
+          h('p', { className: 'dsh-wc-subtitle' }, '实测提示词缓存寿命（TTL 区间）+ 审计 token 计费水分与等效倍率 + 检测模型指纹是否与标称一致。探测只走本页接口，不改会话模型，也不读取或打印 API Key。'),
         ),
         h('div', { className: 'dsh-wc-pickers' },
           h(Picker, {
@@ -1160,6 +1372,7 @@ function PanelPage({ controller }) {
       }, label))),
       state.tab === 'ttl' ? h(TtlTab, { state, controller, now }) : null,
       state.tab === 'audit' ? h(AuditTab, { state, controller }) : null,
+      state.tab === 'fingerprint' ? h(FingerprintTab, { state, controller }) : null,
       state.tab === 'history' ? h(HistoryTab, { state, controller }) : null,
       h('div', { className: 'dsh-wc-footer' },
         '注意：所有探针都会发送真实计费请求。TTL 探测会按时间点顺序等待，请保持 DSH 运行；宿主重启后未完成任务会从待执行项继续。缓存结论受上游负载/淘汰策略影响，属于实测观察。',

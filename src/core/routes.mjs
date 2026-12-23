@@ -126,7 +126,9 @@ async function handleStart(ctx, manager, req, res) {
     await manager.ready
     const body = await readJson(req)
     const kind = body.kind
-    if (kind !== 'ttl' && kind !== 'audit') throw new HttpError(400, 'INVALID_KIND', 'kind 必须是 ttl 或 audit')
+    if (kind !== 'ttl' && kind !== 'audit' && kind !== 'fingerprint') {
+      throw new HttpError(400, 'INVALID_KIND', 'kind 必须是 ttl、audit 或 fingerprint')
+    }
     const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
     const model = typeof body.model === 'string' ? body.model.trim() : ''
     if (provider.length === 0 || model.length === 0) throw new HttpError(400, 'INVALID_ROUTE', 'provider 与 model 不能为空')

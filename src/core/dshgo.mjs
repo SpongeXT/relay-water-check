@@ -32,9 +32,22 @@ const FORM_KEYS = new Set([
   'inputTypes',
   'includeOutput',
   'includeCache',
+  'includeIdentity',
+  'includeTokenizer',
 ])
 
 const AUDIT_TYPES = ['en', 'zh', 'code', 'json']
+
+/**
+ * Short kind label used in status lines and history rows.
+ * @param kind - job kind.
+ * @returns label.
+ */
+function kindName(kind) {
+  if (kind === 'ttl') return 'TTL'
+  if (kind === 'audit') return '审计'
+  return '指纹'
+}
 
 /**
  * Create a fresh form state with the engine defaults.
@@ -52,6 +65,8 @@ export function defaultFormState() {
     inputTypes: [...AUDIT_TYPES],
     includeOutput: true,
     includeCache: true,
+    includeIdentity: true,
+    includeTokenizer: true,
   }
 }
 
@@ -212,9 +227,9 @@ export function toneForJob(job) {
     return 'muted'
   }
   const verdict = job.summary?.verdict
-  if (verdict === 'clean') return 'good'
-  if (verdict === 'suspect') return 'warn'
-  if (verdict === 'inflated') return 'bad'
+  if (verdict === 'clean' || verdict === 'match') return 'good'
+  if (verdict === 'suspect' || verdict === 'suspicious') return 'warn'
+  if (verdict === 'inflated' || verdict === 'mismatch') return 'bad'
   return 'muted'
 }
 
@@ -237,13 +252,13 @@ export function buildSnapshot(manager, state) {
   if (active?.status === 'running') {
     running = true
     const counts = jobProgress(active)
-    const kind = active.kind === 'ttl' ? 'TTL' : '审计'
+    const kind = kindName(active.kind)
     statusLine = `运行中 · ${kind} ${counts.text} · ${active.providerName} / ${active.modelName}`
     headline = '正在检测…'
     progress = counts.percent
     progressText = `${kind} ${counts.text}`
   } else if (selected !== null) {
-    const kind = selected.kind === 'ttl' ? 'TTL' : '审计'
+    const kind = kindName(selected.kind)
     statusLine = `${kind} · ${statusLabel(selected.status)} · ${selected.providerName} / ${selected.modelName}`
     headline = jobHeadline(selected) || '—'
     progress = 100
@@ -279,7 +294,7 @@ export function buildStripData(manager, fallbackText = '水分检测') {
   const active = typeof activeId === 'string' ? manager.get(activeId) : undefined
   if (active?.status === 'running') {
     const counts = jobProgress(active)
-    const kind = active.kind === 'ttl' ? 'TTL' : '审计'
+    const kind = kindName(active.kind)
     return { text: clipChars(`${kind} ${counts.text}`, MAX_STRIP_CHARS), icon: 'chart', tone: 'info' }
   }
   const list = manager.list()
@@ -289,7 +304,7 @@ export function buildStripData(manager, fallbackText = '水分检测') {
   const headline = jobHeadline(latest)
   const text = headline.length > 0
     ? clipChars(headline, MAX_STRIP_CHARS)
-    : clipChars(`${latest.kind === 'ttl' ? 'TTL' : '审计'} ${statusLabel(latest.status)}`, MAX_STRIP_CHARS)
+    : clipChars(`${kindName(latest.kind)} ${statusLabel(latest.status)}`, MAX_STRIP_CHARS)
   return { text, icon: 'chart', tone: toneForJob(latest) }
 }
 
@@ -300,10 +315,12 @@ export function buildStripData(manager, fallbackText = '水分检测') {
  * @returns normalized value.
  */
 function coerceField(key, value) {
-  if (key === 'renewal' || key === 'includeOutput' || key === 'includeCache') return value === true || value === 'true'
+  if (key === 'renewal' || key === 'includeOutput' || key === 'includeCache' || key === 'includeIdentity' || key === 'includeTokenizer') {
+    return value === true || value === 'true'
+  }
   if (key === 'inputTypes') return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
   if (key === 'claimedMultiplier') return value === null || value === '' ? NaN : Number(value)
-  if (key === 'kind') return value === 'audit' ? 'audit' : value === 'ttl' ? 'ttl' : String(value ?? 'ttl')
+  if (key === 'kind') return value === 'audit' || value === 'fingerprint' ? value : value === 'ttl' ? 'ttl' : String(value ?? 'ttl')
   return typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
 }
 
@@ -336,7 +353,7 @@ async function startJob(ctx, manager, state, forcedKind) {
   const kind = forcedKind ?? state.form.kind
   const provider = String(state.form.provider ?? '').trim()
   const model = String(state.form.model ?? '').trim()
-  if (kind !== 'ttl' && kind !== 'audit') throw new Error('检测类型必须是 ttl 或 audit')
+  if (kind !== 'ttl' && kind !== 'audit' && kind !== 'fingerprint') throw new Error('检测类型必须是 ttl、audit 或 fingerprint')
   if (provider.length === 0 || model.length === 0) throw new Error('请选择渠道和模型')
   const entry = ctx.llm.listProviders().find((item) => item.id === provider)
   if (entry === undefined) throw new Error(`未找到渠道 ${provider}`)
@@ -344,13 +361,18 @@ async function startJob(ctx, manager, state, forcedKind) {
   const reasoning = pickReasoningEffort(efforts.map((effort) => effort.id))
   const options = kind === 'ttl'
     ? { points: state.form.points, renewal: state.form.renewal, baseline: true }
-    : {
-        sizes: state.form.sizes,
-        inputTypes: state.form.inputTypes,
-        includeOutput: state.form.includeOutput,
-        includeCache: state.form.includeCache,
-        claimedMultiplier: state.form.claimedMultiplier,
-      }
+    : kind === 'audit'
+      ? {
+          sizes: state.form.sizes,
+          inputTypes: state.form.inputTypes,
+          includeOutput: state.form.includeOutput,
+          includeCache: state.form.includeCache,
+          claimedMultiplier: state.form.claimedMultiplier,
+        }
+      : {
+          includeIdentity: state.form.includeIdentity,
+          includeTokenizer: state.form.includeTokenizer,
+        }
   return manager.start({
     kind,
     provider,
@@ -487,6 +509,7 @@ export function buildPanelView(manager, state, catalog, caps) {
         options: [
           { label: loc('缓存寿命 TTL', 'Cache TTL', caps), value: 'ttl' },
           { label: loc('计费审计', 'Billing audit', caps), value: 'audit' },
+          { label: loc('模型指纹', 'Model fingerprint', caps), value: 'fingerprint' },
         ],
       },
     ]
@@ -505,6 +528,21 @@ export function buildPanelView(manager, state, catalog, caps) {
           type: 'toggle',
           label: loc('滑动续期验证', 'Renewal check', caps),
           bind: 'data.form.renewal',
+          onChange: 'field',
+        },
+      )
+    } else if (state.form.kind === 'fingerprint') {
+      fields.push(
+        {
+          type: 'toggle',
+          label: loc('身份自述探针', 'Identity probes', caps),
+          bind: 'data.form.includeIdentity',
+          onChange: 'field',
+        },
+        {
+          type: 'toggle',
+          label: loc('分词器校准探针', 'Tokenizer calibration', caps),
+          bind: 'data.form.includeTokenizer',
           onChange: 'field',
         },
       )
@@ -579,8 +617,8 @@ export function buildPanelView(manager, state, catalog, caps) {
       {
         type: 'text',
         text: loc(
-          `当前查看：${selected.kind === 'ttl' ? 'TTL' : '审计'} · ${statusLabel(selected.status)} · ${selected.providerName} / ${selected.modelName}`,
-          `Viewing: ${selected.kind === 'ttl' ? 'TTL' : 'Audit'} · ${statusLabel(selected.status)} · ${selected.providerName} / ${selected.modelName}`,
+          `当前查看：${kindName(selected.kind)} · ${statusLabel(selected.status)} · ${selected.providerName} / ${selected.modelName}`,
+          `Viewing: ${kindName(selected.kind)} · ${statusLabel(selected.status)} · ${selected.providerName} / ${selected.modelName}`,
           caps,
         ),
       },
@@ -592,7 +630,7 @@ export function buildPanelView(manager, state, catalog, caps) {
     )
   }
   const rows = manager.list().slice(0, 8).map((entry) => ({
-    title: clipChars(`${entry.kind === 'ttl' ? 'TTL' : '审计'} · ${entry.providerName} / ${entry.modelName}`, 80),
+    title: clipChars(`${kindName(entry.kind)} · ${entry.providerName} / ${entry.modelName}`, 80),
     subtitle: clipChars(`${statusLabel(entry.status)}${entry.headline ? ` · ${entry.headline}` : ''}`, 140),
     trailing: selected?.id === entry.id ? loc('当前', 'Shown', caps) : formatTime(entry.createdAt),
     icon: 'job',
@@ -671,8 +709,8 @@ function buildFallbackView(manager, state, catalog, caps, context) {
     children.push({
       type: 'text',
       text: loc(
-        `默认渠道：${state.form.provider} / ${state.form.model}（使用默认 TTL 或审计参数快速开始）`,
-        `Default route: ${state.form.provider} / ${state.form.model} (quick start uses default options)`,
+        `默认渠道：${state.form.provider} / ${state.form.model}（使用默认参数快速开始 TTL、审计或指纹检测）`,
+        `Default route: ${state.form.provider} / ${state.form.model} (quick start uses default options for TTL, audit, or fingerprint)`,
         caps,
       ),
     })
@@ -682,12 +720,18 @@ function buildFallbackView(manager, state, catalog, caps, context) {
     items: [
       { label: loc('开始 TTL', 'Start TTL', caps), action: 'startTtl', icon: 'clock', style: 'primary' },
       { label: loc('开始审计', 'Start audit', caps), action: 'startAudit', icon: 'wrench' },
+      { label: loc('开始指纹', 'Start fingerprint', caps), action: 'startFingerprint', icon: 'chart' },
       { label: loc('取消运行', 'Cancel', caps), action: 'cancel', icon: 'stop' },
+    ],
+  })
+  children.push({
+    type: 'actions',
+    items: [
       { label: loc('复制报告', 'Copy report', caps), action: 'copyReport', icon: 'copy' },
     ],
   })
   const rows = manager.list().slice(0, 8).map((entry) => ({
-    title: clipChars(`${entry.kind === 'ttl' ? 'TTL' : '审计'} · ${entry.providerName} / ${entry.modelName}`, 80),
+    title: clipChars(`${kindName(entry.kind)} · ${entry.providerName} / ${entry.modelName}`, 80),
     subtitle: clipChars(`${statusLabel(entry.status)}${entry.headline ? ` · ${entry.headline}` : ''}`, 140),
     trailing: context.selected?.id === entry.id ? loc('当前', 'Shown', caps) : formatTime(entry.createdAt),
     icon: 'job',
@@ -920,7 +964,7 @@ export function attachDshGo(ctx, manager) {
     kind: (scope, event) => {
       const state = stateFor(scope)
       const value = event?.value?.value
-      if (value !== 'ttl' && value !== 'audit') return
+      if (value !== 'ttl' && value !== 'audit' && value !== 'fingerprint') return
       state.form.kind = value
       state.errorNotice = ''
       publishScope(scope)
@@ -962,6 +1006,7 @@ export function attachDshGo(ctx, manager) {
     },
     startTtl: (scope, event) => quickStart(scope, 'ttl', event),
     startAudit: (scope, event) => quickStart(scope, 'audit', event),
+    startFingerprint: (scope, event) => quickStart(scope, 'fingerprint', event),
     cancel: (scope, event) => {
       const zh = isChinese(event?.locale)
       const activeId = manager.activeId

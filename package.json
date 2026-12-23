@@ -1,7 +1,7 @@
 {
   "name": "dsh-water-check",
-  "version": "0.3.1",
-  "description": "DeepSeek Harness plugin: measure relay prompt-cache lifetime (TTL) and audit token billing for inflated multipliers.",
+  "version": "0.4.0",
+  "description": "DeepSeek Harness plugin: measure relay prompt-cache lifetime (TTL), audit token billing for inflated multipliers, and fingerprint whether the relay serves the claimed model.",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
@@ -22,7 +22,6 @@
     "lib",
     "src",
     "scripts",
-    "test",
     "cordis.patch.yml",
     "locale",
     "icon.svg",
@@ -41,7 +40,8 @@
     "prompt-cache",
     "cache-ttl",
     "relay",
-    "billing"
+    "billing",
+    "model-fingerprint"
   ],
   "engines": {
     "node": ">=22.0.0",

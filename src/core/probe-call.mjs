@@ -61,6 +61,7 @@ export function normalizeUsage(usage) {
     cacheReadTokens,
     cacheWriteTokens,
     promptTotal: inputTokens + cacheReadTokens + cacheWriteTokens,
+    cacheOverPrompt: false,
   }
 }
 
@@ -172,6 +173,7 @@ export async function callModel(input) {
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       promptTotal: 0,
+      cacheOverPrompt: false,
       text: '',
       reasoning: '',
       textStats: textStats(''),
@@ -204,6 +206,12 @@ export function summarizeCall(record, options = {}) {
     cacheReadTokens: record.cacheReadTokens ?? 0,
     cacheWriteTokens: record.cacheWriteTokens ?? 0,
     promptTotal: record.promptTotal ?? 0,
+    cacheOverPrompt: record.cacheOverPrompt === true,
+    protocol: record.protocol ?? null,
+    responseModel: record.responseModel ?? null,
+    responseId: record.responseId ?? null,
+    systemFingerprint: record.systemFingerprint ?? null,
+    usageStyle: record.usageStyle ?? null,
     startedAt: record.startedAt,
     finishedAt: record.finishedAt,
     durationMs: record.durationMs ?? 0,

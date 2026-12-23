@@ -114,10 +114,13 @@ test('MCP server: initialize, tools/list, and audit tool call with progress', as
 
     const listId = mcp.send('tools/list', {})
     const list = await mcp.waitFor((message) => message.id === listId)
-    assert.deepEqual(list.result.tools.map((tool) => tool.name), ['water_check_ttl', 'water_check_audit'])
+    assert.deepEqual(list.result.tools.map((tool) => tool.name), ['water_check_ttl', 'water_check_audit', 'water_check_fingerprint'])
     const auditTool = list.result.tools.find((tool) => tool.name === 'water_check_audit')
     assert.equal(auditTool.inputSchema.properties.claimedMultiplier.type, 'number')
     assert.equal(auditTool.inputSchema.properties.referenceBaseUrl.type, 'string')
+    const fingerprintTool = list.result.tools.find((tool) => tool.name === 'water_check_fingerprint')
+    assert.equal(fingerprintTool.inputSchema.properties.includeIdentity.type, 'boolean')
+    assert.equal(fingerprintTool.inputSchema.properties.referenceBaseUrl.type, 'string')
 
     const callId = mcp.send('tools/call', {
       name: 'water_check_audit',
@@ -140,6 +143,16 @@ test('MCP server: initialize, tools/list, and audit tool call with progress', as
     assert.equal(progress.at(-1).params.total, 1)
     assert.equal(progress.at(-1).params.progress, 1)
     assert.match(progress.at(-1).params.message, /审计 1\/1/)
+
+    const fingerprintId = mcp.send('tools/call', {
+      name: 'water_check_fingerprint',
+      arguments: { includeIdentity: true, includeTokenizer: true },
+    })
+    const fingerprint = await mcp.waitFor((message) => message.id === fingerprintId)
+    assert.equal(fingerprint.result.isError, undefined)
+    const fingerprintText = fingerprint.result.content[0].text
+    assert.match(fingerprintText, /模型指纹检测/)
+    assert.match(fingerprintText, /模型指纹与标称模型一致/)
 
     const unknownId = mcp.send('tools/call', { name: 'nope', arguments: {} })
     const unknown = await mcp.waitFor((message) => message.id === unknownId)

@@ -2,18 +2,50 @@
 
 > 包名 / DSH 插件标识：`dsh-water-check`；仓库名：`relay-water-check`。
 
-实测两件中转站最容易掺水的事：
+实测三件中转站最容易掺水的事：
 
 1. **提示词缓存寿命（TTL）**：缓存到底能保存多久？每个时间点用独立随机前缀（预热 → 等待 → 复测一次），带基线命中校验与可选的滑动续期验证，最后给出「至少存活 ≥ X」或「存活在 A～B 之间」的区间结论。
 2. **计费水分与倍率**：中转站上报的 token 是不是真实消耗？多种内容类型 × 多档长度核对输入计数、检查输出计数与 `max_tokens`、检查缓存命中是否被重复计费；可接一条官方/可信「参考渠道」逐条对比同一段文本，并按你填写的标称倍率换算**等效倍率**。
+3. **模型指纹**：中转站真的在跑你点的那个模型吗？核对响应包络里的 `model` / `id` 字段、让模型自述身份、再用同一段混合文本对比目标与参考渠道的分词计数（同一模型的分词器计数应几乎相同）。
 
 同一个引擎有几种用法：
 
 - **DSH 插件**（DeepSeek Harness）：官方桌面/Web 版提供侧栏「水分检测」页面 + 输入框按钮；DSH Go 提供输入框上方状态条 + 原生面板。走 `ctx.llm`，支持所有 DSH 已配置渠道；长任务后台运行、持久化、宿主重启后从待执行项继续。
-- **MCP 服务**（Codex / Antigravity 等支持 MCP 的客户端）：通过 stdio MCP 暴露 `water_check_ttl` 与 `water_check_audit` 工具，在对话里直接调用并显示报告。
+- **MCP 服务**（Codex / Antigravity 等支持 MCP 的客户端）：通过 stdio MCP 暴露 `water_check_ttl`、`water_check_audit` 与 `water_check_fingerprint` 工具，在对话里直接调用并显示报告。
 - **通用 CLI**（不依赖 DSH）：直接对任意 `baseURL + API Key + model` 发原始 HTTP，支持 `openai-completions`、`openai-responses`（Codex 类）、`anthropic-messages`（Claude Code 类）。Codex / Claude Code / Antigravity 以及任何暴露这三种协议的客户端/中转站都能用同一套检测。
 
 > 边界：只走 OAuth/订阅登录、不暴露 `baseURL + API key` 的托管通道（如 ChatGPT 订阅登录的 Codex）没有可测端点；只要能拿到兼容端点与密钥就能测。
+
+## English quick start
+
+`relay-water-check` (package / plugin id `dsh-water-check`) checks three things a model relay can bend:
+
+1. **Prompt-cache lifetime (TTL)** — independent random prefixes per time point (warm → wait → probe), optional baseline and sliding-renewal checks, reported as `≥ X` or `A–B`.
+2. **Billing water / effective multiplier** — input token counts against physical byte ceilings and an optional reference channel, output counts against `max_tokens`, cache double-charge detection, and `claimed multiplier × measured inflation`.
+3. **Model fingerprint** — response `model` / `id` envelope, model identity self-report, and tokenizer calibration against an optional reference channel.
+
+Three entry points share one engine: a DSH plugin (web page + DSH Go native panel), a stdio MCP server (`water_check_ttl`, `water_check_audit`, `water_check_fingerprint`), and a zero-dependency CLI (`node bin/water-check.mjs ttl|audit|fingerprint ...`). Runtime needs Node.js ≥ 22 and no `npm install`; only rebuilding `lib/client.js` from `src/` needs `npm install`.
+
+```bash
+# Cache lifetime
+WATER_CHECK_API_KEY=sk-xxx node bin/water-check.mjs ttl \
+  --protocol openai-completions --base-url https://relay.example.com/v1 \
+  --model deepseek-v4.1-flash --points 60,300,900 --renewal
+
+# Billing audit with an official reference channel
+WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs audit \
+  --protocol anthropic-messages --base-url https://relay.example.com --model claude-sonnet-4-5 \
+  --claimed-multiplier 1.5 --reference-base-url https://api.anthropic.com \
+  --reference-model claude-sonnet-4-5 --reference-api-key-env ANTHROPIC_API_KEY
+
+# Model fingerprint
+WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs fingerprint \
+  --protocol anthropic-messages --base-url https://relay.example.com --model claude-sonnet-4-5 \
+  --reference-base-url https://api.anthropic.com --reference-model claude-sonnet-4-5 \
+  --reference-api-key-env ANTHROPIC_API_KEY
+```
+
+Exit codes: `audit` 0 clean / 1 suspect / 2 inflated / 3 inconclusive; `fingerprint` 0 match / 1 suspicious / 2 mismatch / 3 inconclusive; `ttl` 0 done; 4 = run failure. The rest of this README is in Chinese; `node bin/water-check.mjs --help` lists every flag.
 
 ## 快速开始：克隆后装到自己的客户端
 
@@ -53,7 +85,7 @@ dsh plugin --profile web add "link:/绝对路径/relay-water-check"
 dsh plugin --profile web add "link:/绝对路径/relay-water-check"
 ```
 
-之后输入框上方会出现「水分检测」状态条，点开是原生面板：选择渠道/模型，发起缓存寿命 TTL 或计费审计，查看进度、历史与报告，复制或删除记录。高级参数（参考渠道、超时、载荷长度等）仍可通过网页版或 CLI 使用；网页界面在网页版继续照旧显示。
+之后输入框上方会出现「水分检测」状态条，点开是原生面板：选择渠道/模型，发起缓存寿命 TTL、计费审计或模型指纹检测，查看进度、历史与报告，复制或删除记录。高级参数（参考渠道、超时、载荷长度等）仍可通过网页版或 CLI 使用；网页界面在网页版继续照旧显示。
 
 ## 在 Codex / Antigravity 中使用（MCP）
 
@@ -100,7 +132,7 @@ codex mcp add water_check --env WATER_CHECK_API_KEY=sk-xxx --env WATER_CHECK_BAS
 agy mcp add -e WATER_CHECK_API_KEY=sk-xxx -e WATER_CHECK_BASE_URL=https://relay.example.com/v1 -e WATER_CHECK_MODEL=deepseek-v4.1-flash water-check -- node /绝对路径/relay-water-check/bin/water-check-mcp.mjs
 ```
 
-配置后在对话里让 agent 调用 `water_check_ttl` 或 `water_check_audit` 即可；也可以在工具参数里临时传 `baseUrl` / `model` / `protocol` / `apiKeyEnv` 覆盖环境变量。TTL 默认会真实等待约 21 分钟，记得把客户端工具超时调大（上面示例为 30 分钟）或传更短的 `points`。API Key 只从环境变量读取，不会出现在工具参数或输出里。
+配置后在对话里让 agent 调用 `water_check_ttl`、`water_check_audit` 或 `water_check_fingerprint` 即可；也可以在工具参数里临时传 `baseUrl` / `model` / `protocol` / `apiKeyEnv` 覆盖环境变量。TTL 默认会真实等待约 21 分钟，记得把客户端工具超时调大（上面示例为 30 分钟）或传更短的 `points`。API Key 只从环境变量读取，不会出现在工具参数或输出里。
 
 ## 通用 CLI
 
@@ -128,9 +160,17 @@ WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs audit \
 WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs audit \
   --protocol openai-responses --base-url https://relay.example.com/v1 \
   --model gpt-6.1-sol --sizes 400,2000,8000 --claimed-multiplier 1
+
+# 4) 模型指纹检测（Anthropic Messages 协议 + 官方参考渠道）
+WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs fingerprint \
+  --protocol anthropic-messages --base-url https://relay.example.com \
+  --model claude-sonnet-4-5 \
+  --reference-base-url https://api.anthropic.com \
+  --reference-model claude-sonnet-4-5 \
+  --reference-api-key-env ANTHROPIC_API_KEY
 ```
 
-完整参数：`node bin/water-check.mjs --help`。审计退出码：`0` 未见异常、`1` 可疑、`2` 检测到水分、`3` 无法判定、`4` 运行失败；加 `--json report.json` 可保存完整任务与结论。
+完整参数：`node bin/water-check.mjs --help`。审计退出码：`0` 未见异常、`1` 可疑、`2` 检测到水分、`3` 无法判定、`4` 运行失败；指纹退出码：`0` 指纹一致、`1` 可疑、`2` 指纹不符、`3` 无法判定、`4` 运行失败；加 `--json report.json` 可保存完整任务与结论。
 
 ### 协议差异与注意点
 
@@ -159,10 +199,17 @@ WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs audit \
 - **缓存计费核对**：用同一长前缀预热后立即复测。若复测总 prompt（未缓存 + 缓存读 + 缓存写）比首次膨胀 > 1.3× 且缓存读显著 →「缓存命中重复计费」critical；未命中不指控，只提示无法核对。
 - **等效倍率**：`标称倍率 × 输入计费膨胀`。膨胀优先用参考渠道实测比值，没有参考渠道时用本地参考区间估算（标注 `heuristic`）。
 
+### 模型指纹检测
+
+- **响应元数据**：核对响应包络里的 `model` 字段是否与请求模型一致（忽略日期/版本后缀与 provider 前缀）；`id` 前缀是否与协议匹配（`chatcmpl-` / `resp_` / `msg_`）；`usage` 字段风格（DeepSeek 的 `prompt_cache_hit_tokens` / OpenAI 的 `prompt_tokens_details` / Anthropic 的 `cache_read_input_tokens`）。`model` 不一致直接判「指纹不符」；`id` 前缀与 usage 风格只作可疑/提示。DSH 宿主 `ctx.llm` 不暴露原始包络，该通道会标注「未取得响应元数据」，CLI 与 MCP 通道可核对。
+- **身份自述**：分别询问「你是哪个模型」与「哪家公司创造了你」，把回复匹配到已知模型家族（Claude / GPT / DeepSeek / Gemini / 通义 / GLM / Llama / Grok / Kimi / 豆包 / 文心 / Mistral / MiniMax / Yi）。自述受系统提示与幻觉影响，只作可疑项，不单独定罪。
+- **分词器校准**：发送同一段中英混排 + 代码 + 数字的校准文本（默认 1,200 字符）。配置参考渠道时对比目标/参考的 `prompt_tokens` 比值，偏离 1 超过 15% 判「指纹不符」（同一模型的分词器应给出几乎相同的计数）；没有参考渠道时只对照本地宽区间做粗略校验。
+- 判定：`match` 指纹一致、`suspicious` 可疑、`mismatch` 指纹不符、`inconclusive` 无法判定。默认 3 次目标请求（配置参考渠道时再增加 3 次）。
+
 ## 安全与成本
 
 - DSH 插件只开放 loopback 同源路由；POST 需要自定义头 `x-dsh-water-check: 1`，拒绝代理转发头与跨站请求。API Key 由宿主凭据系统解析，页面与报告不读取、不打印。
-- 所有探针都会发送**真实计费请求**。默认 TTL（基线 + 1/5/15 分钟）约 8 次请求，顺序等待约 21 分钟；默认审计约 16 次目标请求（配置参考渠道时再增加输入探针数量，不含缓存）。
+- 所有探针都会发送**真实计费请求**。默认 TTL（基线 + 1/5/15 分钟）约 8 次请求，顺序等待约 21 分钟；默认审计约 16 次目标请求（配置参考渠道时再增加输入探针数量，不含缓存）；默认指纹检测 3 次目标请求（配置参考渠道时再增加 3 次）。
 - 任务存于 `~/.dsh/dsh-water-check/jobs.json`（可用 `DSH_HOME` 覆盖），最多保留 20 条。
 
 ## 开发与验证
@@ -187,6 +234,7 @@ src/core/token-estimate.mjs 本地参考区间与物理上限
 src/core/probe-call.mjs   通过 ctx.llm 发单次探针
 src/core/ttl.mjs          TTL 计划、执行、结论推断
 src/core/audit.mjs        审计计划、执行、发现与判定
+src/core/fingerprint.mjs  模型指纹计划、执行、家族识别与判定
 src/core/report.mjs       文本报告
 src/core/jobs.mjs         后台任务、持久化、重启恢复
 src/core/routes.mjs       Host 路由

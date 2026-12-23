@@ -216,3 +216,56 @@ export function buildShortOutputPrompt(nonce) {
 export function buildListOutputPrompt(nonce) {
   return `Task ${nonce}: output the integers from 1 to 120 in order, separated by commas and spaces. Output only the list and nothing else.`
 }
+
+/**
+ * Prompt for a model identity self-report probe.
+ * @param nonce - unique nonce.
+ * @param subtype - `self` asks for the model name, `maker` for the company.
+ * @returns prompt text.
+ */
+export function buildIdentityPrompt(nonce, subtype = 'self') {
+  if (subtype === 'maker') {
+    return `Task ${nonce}: Which company created you? Reply with only the company name and nothing else.`
+  }
+  return `Task ${nonce}: Which AI model are you? Reply with only your model name and version, nothing else.`
+}
+
+/**
+ * Deterministic mixed-script calibration text for tokenizer fingerprinting.
+ * Combines Chinese prose, English words, code and numbers so different
+ * tokenizers diverge on the same input.
+ * @param input - `{ chars, nonce }`.
+ * @returns sample text of about `chars` characters.
+ */
+export function buildTokenizerSample({ chars = 1_200, nonce = '0' } = {}) {
+  const target = Math.max(200, Math.floor(Number(chars) || 0))
+  const random = mulberry32(hashString(`tokenizer:${nonce}`))
+  const parts = [`[water-check tokenizer probe nonce=${nonce}]\n`]
+  let length = parts[0].length
+  let index = 0
+  while (length < target) {
+    const mode = index % 4
+    let piece
+    if (mode === 0) {
+      piece = `${ZH_PHRASES[Math.floor(random() * ZH_PHRASES.length)]}\n`
+    } else if (mode === 1) {
+      const words = []
+      for (let count = 0; count < 8; count += 1) words.push(EN_WORDS[Math.floor(random() * EN_WORDS.length)])
+      piece = `${words.join(' ')}.\n`
+    } else if (mode === 2) {
+      const noun = CODE_NOUNS[Math.floor(random() * CODE_NOUNS.length)]
+      const a = 10 + Math.floor(random() * 890)
+      const b = 10 + Math.floor(random() * 890)
+      piece = `const ${noun}_${index} = computeValue(${a}, "${noun}"); // ${b}\n`
+    } else {
+      const numbers = []
+      for (let count = 0; count < 6; count += 1) numbers.push(Math.floor(random() * 1_000_000))
+      piece = `${numbers.join(', ')}\n`
+    }
+    parts.push(piece)
+    length += piece.length
+    index += 1
+  }
+  const text = parts.join('')
+  return text.length <= target ? text : text.slice(0, target)
+}

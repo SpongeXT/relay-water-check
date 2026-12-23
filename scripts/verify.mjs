@@ -23,6 +23,7 @@ for (const file of [
   'lib/client.js',
   'bin/water-check.mjs',
   'bin/water-check-mcp.mjs',
+  'src/core/fingerprint.mjs',
   'locale/zh.json',
   'locale/en.json',
   'icon.svg',

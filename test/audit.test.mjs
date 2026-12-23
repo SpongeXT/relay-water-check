@@ -223,3 +223,40 @@ test('audit: probe failures become inconclusive, never clean', async () => {
   assert.ok(summary.findings.every((entry) => entry.severity === 'info'))
   assert.equal(summary.rows[0].status, 'error')
 })
+
+test('audit: cache read exceeding total prompt is critical, not clamped away', () => {
+  const job = makeAuditJob({ options: { inputTypes: ['en'], sizes: [400], includeOutput: false, includeCache: false } })
+  const probe = job.probes[0]
+  probe.phase = 'done'
+  probe.result = {
+    ok: true,
+    hasUsage: true,
+    inputTokens: 0,
+    outputTokens: 1,
+    cacheReadTokens: 600,
+    cacheWriteTokens: 0,
+    promptTotal: 400,
+    cacheOverPrompt: true,
+    durationMs: 10,
+  }
+  const summary = analyzeAuditJob(job)
+  assert.equal(summary.verdict, 'inflated')
+  const finding = summary.findings.find((entry) => entry.id === 'CACHE_OVER_PROMPT')
+  assert.ok(finding)
+  assert.equal(finding.severity, 'critical')
+  assert.ok(summary.rows[0].flags.includes('cache_over_prompt'))
+})
+
+test('audit: cache check flags cache read above total prompt as double charge', () => {
+  const job = makeAuditJob({ options: { inputTypes: ['en'], sizes: [400], includeOutput: false, includeCache: true } })
+  const warm = job.probes.find((probe) => probe.key === 'cache-warm')
+  const hit = job.probes.find((probe) => probe.key === 'cache-hit')
+  warm.phase = 'done'
+  warm.result = { ok: true, hasUsage: true, inputTokens: 1000, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, promptTotal: 1000, durationMs: 10 }
+  hit.phase = 'done'
+  hit.result = { ok: true, hasUsage: true, inputTokens: 0, outputTokens: 1, cacheReadTokens: 1200, cacheWriteTokens: 0, promptTotal: 1000, cacheOverPrompt: true, durationMs: 10 }
+  const summary = analyzeAuditJob(job)
+  assert.equal(summary.cacheCheck.status, 'double-charge')
+  assert.ok(summary.cacheCheck.flags.includes('cache_over_prompt'))
+  assert.equal(summary.verdict, 'inflated')
+})

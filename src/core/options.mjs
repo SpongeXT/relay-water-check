@@ -59,6 +59,17 @@ export const AUDIT_LIMITS = Object.freeze({
   claimedMultiplier: [0.01, 1000],
 })
 
+export const FINGERPRINT_DEFAULTS = Object.freeze({
+  includeIdentity: true,
+  includeTokenizer: true,
+  timeout: 120,
+  reference: null,
+})
+
+export const FINGERPRINT_LIMITS = Object.freeze({
+  timeout: [10, 300],
+})
+
 export const INPUT_TYPES = Object.freeze(['en', 'zh', 'code', 'json'])
 
 /**
@@ -166,6 +177,24 @@ export function normalizeTtlOptions(input) {
 }
 
 /**
+ * Normalize an optional reference channel descriptor.
+ * @param raw - candidate `{ provider, model }` or null.
+ * @returns `{ provider, model }` or null.
+ */
+function normalizeReference(raw) {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new OptionError('INVALID_OPTION', '参考渠道必须是 { provider, model }')
+  }
+  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
+  const model = typeof raw.model === 'string' ? raw.model.trim() : ''
+  if (provider.length === 0 || model.length === 0) {
+    throw new OptionError('INVALID_OPTION', '参考渠道的 provider 与 model 都不能为空')
+  }
+  return { provider, model }
+}
+
+/**
  * Normalize the billing-audit options.
  * @param input - raw options object.
  * @returns complete, validated options.
@@ -208,18 +237,7 @@ export function normalizeAuditOptions(input) {
     throw new OptionError('INVALID_OPTION', `标称倍率必须在 ${minMultiplier} 到 ${maxMultiplier} 之间`)
   }
 
-  let reference = null
-  if (raw.reference !== null && raw.reference !== undefined) {
-    if (typeof raw.reference !== 'object' || Array.isArray(raw.reference)) {
-      throw new OptionError('INVALID_OPTION', '参考渠道必须是 { provider, model }')
-    }
-    const provider = typeof raw.reference.provider === 'string' ? raw.reference.provider.trim() : ''
-    const model = typeof raw.reference.model === 'string' ? raw.reference.model.trim() : ''
-    if (provider.length === 0 || model.length === 0) {
-      throw new OptionError('INVALID_OPTION', '参考渠道的 provider 与 model 都不能为空')
-    }
-    reference = { provider, model }
-  }
+  const reference = normalizeReference(raw.reference)
 
   return {
     inputTypes,
@@ -230,6 +248,28 @@ export function normalizeAuditOptions(input) {
     outputMaxTokens,
     timeout,
     claimedMultiplier: claimedRaw,
+    reference,
+  }
+}
+
+/**
+ * Normalize the model-fingerprint options.
+ * @param input - raw options object.
+ * @returns complete, validated options.
+ */
+export function normalizeFingerprintOptions(input) {
+  const raw = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {}
+  const includeIdentity = boolOption(raw.includeIdentity, FINGERPRINT_DEFAULTS.includeIdentity, '身份自述探针')
+  const includeTokenizer = boolOption(raw.includeTokenizer, FINGERPRINT_DEFAULTS.includeTokenizer, '分词器校准探针')
+  if (!includeIdentity && !includeTokenizer) {
+    throw new OptionError('INVALID_OPTION', '至少需要启用身份自述或分词器校准之一')
+  }
+  const timeout = intInRange(raw.timeout, ...FINGERPRINT_LIMITS.timeout, FINGERPRINT_DEFAULTS.timeout, '单次超时秒数')
+  const reference = normalizeReference(raw.reference)
+  return {
+    includeIdentity,
+    includeTokenizer,
+    timeout,
     reference,
   }
 }

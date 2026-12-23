@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -236,8 +236,11 @@ test('jobs: runs, persists, disposes and resumes a TTL job', async () => {
     options: { points: [5], baseline: false, payloadChars: 2000, renewal: false },
   })
   const run = manager.runs.get(started.id)
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  const waiting = manager.get(started.id)
+  let waiting = manager.get(started.id)
+  for (let attempt = 0; attempt < 100 && waiting.items[0].phase !== 'waiting'; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    waiting = manager.get(started.id)
+  }
   assert.equal(waiting.status, 'running')
   assert.equal(waiting.items[0].phase, 'waiting')
 
@@ -259,4 +262,15 @@ test('jobs: runs, persists, disposes and resumes a TTL job', async () => {
   assert.equal(finished.summary.points[0].hit, true)
   assert.match(finished.report, /缓存至少存活/)
   await resumed.dispose()
+})
+
+test('jobs: ignores a job store with an unsupported version', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'wc-jobs-version-'))
+  const storePath = path.join(dir, 'jobs.json')
+  await writeFile(storePath, JSON.stringify({ version: 99, jobs: [{ id: 'old', kind: 'ttl', status: 'done' }] }), 'utf8')
+  const warnings = []
+  const manager = new JobManager({ llm: {}, storePath, logger: { warn: (...args) => warnings.push(args.join(' ')) } })
+  await manager.load()
+  assert.deepEqual(manager.list(), [])
+  assert.ok(warnings.some((line) => line.includes('unsupported version')))
 })

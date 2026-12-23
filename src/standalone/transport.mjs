@@ -123,9 +123,9 @@ export function normalizeOpenAiChatUsage(usage) {
   const prompt = num(usage.prompt_tokens ?? usage.input_tokens)
   const output = num(usage.completion_tokens ?? usage.output_tokens)
   const details = usage.prompt_tokens_details ?? usage.input_tokens_details ?? {}
-  let cacheRead = num(details.cached_tokens ?? usage.cached_tokens ?? usage.prompt_cache_hit_tokens)
-  cacheRead = Math.min(cacheRead, prompt)
-  let cacheWrite = Math.min(num(details.cache_write_tokens ?? usage.cache_write_tokens), Math.max(0, prompt - cacheRead))
+  const cacheRead = num(details.cached_tokens ?? usage.cached_tokens ?? usage.prompt_cache_hit_tokens)
+  const cacheOverPrompt = cacheRead > prompt
+  const cacheWrite = Math.min(num(details.cache_write_tokens ?? usage.cache_write_tokens), Math.max(0, prompt - cacheRead))
   const uncached = Math.max(0, prompt - cacheRead - cacheWrite)
   return {
     hasUsage: true,
@@ -133,7 +133,8 @@ export function normalizeOpenAiChatUsage(usage) {
     outputTokens: output,
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
-    promptTotal: uncached + cacheRead + cacheWrite,
+    promptTotal: prompt,
+    ...(cacheOverPrompt ? { cacheOverPrompt: true } : {}),
   }
 }
 
@@ -148,7 +149,8 @@ export function normalizeResponsesUsage(usage) {
   const totalInput = num(usage.input_tokens)
   const output = num(usage.output_tokens)
   const details = usage.input_tokens_details ?? {}
-  const cacheRead = Math.min(num(details.cached_tokens), totalInput)
+  const cacheRead = num(details.cached_tokens)
+  const cacheOverPrompt = cacheRead > totalInput
   const cacheWrite = Math.min(num(details.cache_write_tokens), Math.max(0, totalInput - cacheRead))
   const uncached = Math.max(0, totalInput - cacheRead - cacheWrite)
   return {
@@ -158,6 +160,7 @@ export function normalizeResponsesUsage(usage) {
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
     promptTotal: totalInput,
+    ...(cacheOverPrompt ? { cacheOverPrompt: true } : {}),
   }
 }
 
@@ -203,9 +206,22 @@ function chatContentText(content) {
 }
 
 /**
+ * Classify which cache-field dialect an OpenAI-style usage object uses.
+ * @param usage - raw usage object.
+ * @returns `deepseek`, `openai`, `generic`, or null.
+ */
+function openAiUsageStyle(usage) {
+  if (usage === null || typeof usage !== 'object') return null
+  if (usage.prompt_cache_hit_tokens !== undefined || usage.prompt_cache_miss_tokens !== undefined) return 'deepseek'
+  if (usage.prompt_tokens_details !== undefined || usage.input_tokens_details !== undefined) return 'openai'
+  if (usage.prompt_tokens !== undefined || usage.completion_tokens !== undefined) return 'generic'
+  return null
+}
+
+/**
  * Parse an OpenAI Chat Completions response (SSE or JSON).
  * @param raw - response text.
- * @returns `{ usage, text, reasoning, finishKind }`.
+ * @returns `{ usage, text, reasoning, finishKind, meta }`.
  */
 export function parseOpenAiChatResponse(raw) {
   const trimmed = String(raw).trim()
@@ -213,12 +229,18 @@ export function parseOpenAiChatResponse(raw) {
   let text = ''
   let reasoning = ''
   let finishKind = null
+  const meta = { responseModel: null, responseId: null, systemFingerprint: null, usageStyle: null }
   const consume = (payload) => {
     if (payload === null || typeof payload !== 'object') return
     if (payload.error !== undefined) {
       const message = payload.error?.message ?? JSON.stringify(payload.error)
       throw new ProbeError('UPSTREAM_ERROR', String(message))
     }
+    if (typeof payload.model === 'string' && payload.model.length > 0) meta.responseModel = payload.model
+    if (typeof payload.id === 'string' && payload.id.length > 0) meta.responseId = payload.id
+    if (typeof payload.system_fingerprint === 'string' && payload.system_fingerprint.length > 0) meta.systemFingerprint = payload.system_fingerprint
+    const style = openAiUsageStyle(payload.usage)
+    if (style !== null) meta.usageStyle = style
     const normalized = normalizeOpenAiChatUsage(payload.usage)
     if (normalized !== null) usage = normalized
     const choice = Array.isArray(payload.choices) ? payload.choices[0] : undefined
@@ -241,7 +263,7 @@ export function parseOpenAiChatResponse(raw) {
     if (payload === undefined) throw new ProbeError('INVALID_RESPONSE', `响应不是合法 JSON 或 SSE：${trimmed.slice(0, 200)}`)
     consume(payload)
   }
-  return { usage, text, reasoning, finishKind }
+  return { usage, text, reasoning, finishKind, meta }
 }
 
 /**
@@ -272,7 +294,7 @@ function responsesOutputText(output) {
 /**
  * Parse an OpenAI Responses API response (SSE or JSON).
  * @param raw - response text.
- * @returns `{ usage, text, reasoning, finishKind }`.
+ * @returns `{ usage, text, reasoning, finishKind, meta }`.
  */
 export function parseResponsesResponse(raw) {
   const trimmed = String(raw).trim()
@@ -281,6 +303,15 @@ export function parseResponsesResponse(raw) {
   let reasoning = ''
   let finishKind = null
   let completedResponse = null
+  const meta = { responseModel: null, responseId: null, systemFingerprint: null, usageStyle: null }
+
+  const captureMeta = (response) => {
+    if (response === null || typeof response !== 'object') return
+    if (typeof response.model === 'string' && response.model.length > 0) meta.responseModel = response.model
+    if (typeof response.id === 'string' && response.id.length > 0) meta.responseId = response.id
+    if (typeof response.system_fingerprint === 'string' && response.system_fingerprint.length > 0) meta.systemFingerprint = response.system_fingerprint
+    if (response.usage !== null && typeof response.usage === 'object') meta.usageStyle = 'openai'
+  }
 
   const consume = (eventName, payload) => {
     if (payload === null || typeof payload !== 'object') return
@@ -296,6 +327,7 @@ export function parseResponsesResponse(raw) {
     if (payload.response !== undefined && payload.response?.usage !== undefined) {
       completedResponse = payload.response
     }
+    captureMeta(payload.response ?? payload)
     const normalized = normalizeResponsesUsage(payload.usage ?? payload.response?.usage)
     if (normalized !== null) usage = normalized
   }
@@ -314,6 +346,7 @@ export function parseResponsesResponse(raw) {
   }
 
   if (completedResponse !== null) {
+    captureMeta(completedResponse)
     const normalized = normalizeResponsesUsage(completedResponse.usage)
     if (normalized !== null) usage = normalized
     if (typeof completedResponse.status === 'string') {
@@ -327,13 +360,13 @@ export function parseResponsesResponse(raw) {
       reasoning = extracted.reasoning
     }
   }
-  return { usage, text, reasoning, finishKind }
+  return { usage, text, reasoning, finishKind, meta }
 }
 
 /**
  * Parse an Anthropic Messages response (SSE or JSON).
  * @param raw - response text.
- * @returns `{ usage, text, reasoning, finishKind }`.
+ * @returns `{ usage, text, reasoning, finishKind, meta }`.
  */
 export function parseAnthropicResponse(raw) {
   const trimmed = String(raw).trim()
@@ -345,9 +378,17 @@ export function parseAnthropicResponse(raw) {
   let text = ''
   let reasoning = ''
   let finishKind = null
+  const meta = { responseModel: null, responseId: null, systemFingerprint: null, usageStyle: null }
+
+  const captureMeta = (message) => {
+    if (message === null || typeof message !== 'object') return
+    if (typeof message.model === 'string' && message.model.length > 0) meta.responseModel = message.model
+    if (typeof message.id === 'string' && message.id.length > 0) meta.responseId = message.id
+  }
 
   const mergeUsage = (usage) => {
     if (usage === null || typeof usage !== 'object') return
+    meta.usageStyle = 'anthropic'
     if (usage.input_tokens !== undefined) {
       input = num(usage.input_tokens)
       hasUsage = true
@@ -374,6 +415,7 @@ export function parseAnthropicResponse(raw) {
       throw new ProbeError('UPSTREAM_ERROR', String(err?.message ?? JSON.stringify(err).slice(0, 300)))
     }
     if (type === 'message_start') {
+      captureMeta(payload.message)
       mergeUsage(payload.message?.usage)
       return
     }
@@ -390,6 +432,7 @@ export function parseAnthropicResponse(raw) {
       return
     }
     if (type === 'message' && Array.isArray(payload.content)) {
+      captureMeta(payload)
       mergeUsage(payload.usage)
       for (const block of payload.content) {
         if (block?.type === 'text' && typeof block.text === 'string') text += block.text
@@ -421,7 +464,7 @@ export function parseAnthropicResponse(raw) {
         promptTotal: input + cacheRead + cacheWrite,
       }
     : null
-  return { usage, text, reasoning, finishKind }
+  return { usage, text, reasoning, finishKind, meta }
 }
 
 /**
@@ -453,6 +496,7 @@ function failureRecord(error, startedAt, finishedAt, timedOut, signal, timeoutMs
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     promptTotal: 0,
+    cacheOverPrompt: false,
     text: '',
     reasoning: '',
     textStats: textStats(''),
@@ -462,6 +506,10 @@ function failureRecord(error, startedAt, finishedAt, timedOut, signal, timeoutMs
     finishedAt,
     durationMs: Math.max(0, finishedAt - startedAt),
     finishKind: null,
+    responseModel: null,
+    responseId: null,
+    systemFingerprint: null,
+    usageStyle: null,
   }
 }
 
@@ -480,7 +528,7 @@ export function createHttpCall(config) {
   if (baseURL.length === 0) throw new Error('缺少 base URL')
   if (model.length === 0) throw new Error('缺少 model')
 
-  async function send(url, headers, body, signal, timeoutMs) {
+  async function send(url, headers, body, signal) {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'text/event-stream, application/json', ...headers, ...extraHeaders },
@@ -497,6 +545,34 @@ export function createHttpCall(config) {
       throw new ProbeError(`HTTP_${response.status}`, `${response.status} ${response.statusText}${detail ? `: ${detail.slice(0, 500)}` : ''}`)
     }
     return response
+  }
+
+  /**
+   * Read a response body chunk by chunk so the first output arrival time is
+   * observable, and return the decoded text.
+   * @param response - fetch response.
+   * @param now - clock.
+   * @returns `{ raw, firstChunkAt }`.
+   */
+  async function readBody(response, now) {
+    const stream = response.body
+    if (stream === null || typeof stream?.getReader !== 'function') {
+      return { raw: await response.text(), firstChunkAt: null }
+    }
+    const reader = stream.getReader()
+    const decoder = new TextDecoder()
+    let raw = ''
+    let firstChunkAt = null
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value !== undefined && value.length > 0) {
+        if (firstChunkAt === null) firstChunkAt = now()
+        raw += decoder.decode(value, { stream: true })
+      }
+    }
+    raw += decoder.decode()
+    return { raw, firstChunkAt }
   }
 
   return async function call(input) {
@@ -566,7 +642,7 @@ export function createHttpCall(config) {
 
       let response
       try {
-        response = await send(url, headers, body, controller.signal, timeoutMs)
+        response = await send(url, headers, body, controller.signal)
       } catch (error) {
         // One compatibility retry for relays that reject streaming usage or
         // newer parameter names with HTTP 400.
@@ -590,38 +666,46 @@ export function createHttpCall(config) {
             delete body.max_tokens
             changed = true
           }
-          if (changed) response = await send(url, headers, body, controller.signal, timeoutMs)
+          if (changed) response = await send(url, headers, body, controller.signal)
           else throw error
         } else if (protocol === 'openai-responses' && error?.code === 'HTTP_400' && body.reasoning !== undefined && /reasoning/u.test(message)) {
           delete body.reasoning
-          response = await send(url, headers, body, controller.signal, timeoutMs)
+          response = await send(url, headers, body, controller.signal)
         } else {
           throw error
         }
       }
 
-      const raw = await response.text()
-      const finishedAt = (input.now ?? Date.now)()
+      const clock = input.now ?? Date.now
+      const { raw, firstChunkAt } = await readBody(response, clock)
+      const finishedAt = clock()
       if (outer?.aborted) throw new ProbeError('ABORTED', '探测已取消')
       if (timedOut) throw new ProbeError('TIMEOUT', `单次请求超时（${Math.round(timeoutMs / 1000)}s）`)
       const parsed = parse(raw)
       const usage = parsed.usage
       const base = usage ?? { hasUsage: false, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, promptTotal: 0 }
+      const meta = parsed.meta ?? { responseModel: null, responseId: null, systemFingerprint: null, usageStyle: null }
       return {
         ok: true,
         ...base,
+        cacheOverPrompt: base.cacheOverPrompt === true,
         text: parsed.text,
         reasoning: parsed.reasoning,
         textStats: textStats(parsed.text),
         reasoningStats: textStats(parsed.reasoning),
         startedAt,
-        firstTokenAt: null,
+        firstTokenAt: firstChunkAt,
         finishedAt,
         durationMs: Math.max(0, finishedAt - startedAt),
         finishKind: parsed.finishKind,
+        protocol,
+        responseModel: meta.responseModel,
+        responseId: meta.responseId,
+        systemFingerprint: meta.systemFingerprint,
+        usageStyle: meta.usageStyle,
       }
     } catch (error) {
-      return failureRecord(error, startedAt, (input.now ?? Date.now)(), timedOut, outer, timeoutMs)
+      return { ...failureRecord(error, startedAt, (input.now ?? Date.now)(), timedOut, outer, timeoutMs), protocol }
     } finally {
       clearTimeout(timer)
       outer?.removeEventListener?.('abort', onOuterAbort)

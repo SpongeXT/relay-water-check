@@ -356,6 +356,59 @@ test('dsh-go pure helpers keep data within protocol budgets', () => {
   validateViewBasics(view)
 })
 
+test('dsh-go panel: fingerprint kind renders and runs through the bridge', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'wc-dshgo-fp-'))
+  const llm = fakeLlm()
+  const manager = new JobManager({ llm, storePath: path.join(dir, 'jobs.json') })
+  const panelConfig = {}
+  const dshGo = {
+    strip() {},
+    panel(id, config) {
+      Object.assign(panelConfig, config)
+    },
+    refresh() {},
+  }
+  const ctx = { llm, dshGo, logger: () => ({ warn() {}, info() {} }), effect: (fn) => fn() }
+  const detach = attachDshGo(ctx, manager)
+  try {
+    const scope = { sessionId: 'fp1' }
+    const emits = []
+    const stop = panelConfig.data(scope, (value) => emits.push(value))
+    assert.ok(await waitFor(() => emits.some((emit) => emit.form.provider === 'p' && emit.form.model === 'm1')))
+    const caps = { locale: 'zh-CN', components: V2_COMPONENTS }
+    const kindEffect = panelConfig.actions.kind(scope, { locale: 'zh-CN', value: { bind: 'data.form.kind', value: 'fingerprint' } })
+    assert.equal(kindEffect.refresh, true)
+    const view = panelConfig.view(scope, caps)
+    validateViewBasics(view)
+    const form = view.children.at(-1).items[0].children.find((child) => child.type === 'form')
+    assert.ok(form.children.some((child) => child.bind === 'data.form.includeIdentity'))
+    assert.ok(form.children.some((child) => child.bind === 'data.form.includeTokenizer'))
+    const started = panelConfig.actions.start(scope, {
+      locale: 'zh-CN',
+      value: {
+        values: {
+          'data.form.provider': 'p',
+          'data.form.model': 'm1',
+          'data.form.kind': 'fingerprint',
+          'data.form.includeIdentity': true,
+          'data.form.includeTokenizer': true,
+        },
+      },
+    })
+    const effect = await started.result()
+    assert.deepEqual(effect, { toast: '检测已开始' })
+    assert.ok(await waitFor(() => manager.list()[0]?.status === 'done', 3000))
+    const job = manager.get(manager.list()[0].id)
+    assert.equal(job.kind, 'fingerprint')
+    assert.ok(job.report.includes('模型指纹检测'))
+    stop()
+  } finally {
+    detach()
+    await manager.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('host plugin injects dsh-go support only through the optional dshGo service', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'wc-host-dshgo-'))
   const previous = process.env.DSH_HOME

@@ -11,10 +11,11 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { analyzeAuditJob, buildAuditProbeItems, executeAuditJob } from './audit.mjs'
-import { normalizeAuditOptions, normalizeTtlOptions } from './options.mjs'
+import { analyzeFingerprintJob, buildFingerprintProbeItems, executeFingerprintJob } from './fingerprint.mjs'
+import { normalizeAuditOptions, normalizeFingerprintOptions, normalizeTtlOptions } from './options.mjs'
 import { randomToken } from './payload.mjs'
 import { callModel } from './probe-call.mjs'
-import { buildAuditReport, buildTtlReport } from './report.mjs'
+import { buildAuditReport, buildFingerprintReport, buildTtlReport } from './report.mjs'
 import { buildTtlPlanItems, executeTtlJob, inferTtlSummary } from './ttl.mjs'
 
 const STORE_VERSION = 1
@@ -112,11 +113,16 @@ export class JobManager {
     try {
       const text = await readFile(this.storePath, 'utf8')
       const parsed = JSON.parse(text)
-      const stored = Array.isArray(parsed?.jobs) ? parsed.jobs : []
-      this.jobs = stored.filter((job) => job !== null && typeof job === 'object'
-        && typeof job.id === 'string'
-        && (job.kind === 'ttl' || job.kind === 'audit')
-        && typeof job.status === 'string')
+      if (parsed?.version !== STORE_VERSION) {
+        this.logger?.warn?.(`dsh-water-check: ignoring job store with unsupported version ${String(parsed?.version)}`)
+        this.jobs = []
+      } else {
+        const stored = Array.isArray(parsed.jobs) ? parsed.jobs : []
+        this.jobs = stored.filter((job) => job !== null && typeof job === 'object'
+          && typeof job.id === 'string'
+          && (job.kind === 'ttl' || job.kind === 'audit' || job.kind === 'fingerprint')
+          && typeof job.status === 'string')
+      }
     } catch (error) {
       if (error?.code !== 'ENOENT') this.logger?.warn?.('dsh-water-check: failed to read job store', error)
       this.jobs = []
@@ -196,14 +202,20 @@ export class JobManager {
             baseline: job.options?.baseline,
             renewal: job.options?.renewal,
           }
-        : {
-            inputTypes: job.options?.inputTypes,
-            sizes: job.options?.sizes,
-            includeOutput: job.options?.includeOutput,
-            includeCache: job.options?.includeCache,
-            claimedMultiplier: job.options?.claimedMultiplier,
-            reference: job.options?.reference ?? null,
-          },
+        : job.kind === 'audit'
+          ? {
+              inputTypes: job.options?.inputTypes,
+              sizes: job.options?.sizes,
+              includeOutput: job.options?.includeOutput,
+              includeCache: job.options?.includeCache,
+              claimedMultiplier: job.options?.claimedMultiplier,
+              reference: job.options?.reference ?? null,
+            }
+          : {
+              includeIdentity: job.options?.includeIdentity,
+              includeTokenizer: job.options?.includeTokenizer,
+              reference: job.options?.reference ?? null,
+            },
     }))
   }
 
@@ -231,12 +243,18 @@ export class JobManager {
       this.activeId = null
     }
     const kind = input?.kind
-    if (kind !== 'ttl' && kind !== 'audit') throw new JobError('INVALID_KIND', 'kind 必须是 ttl 或 audit', 400)
+    if (kind !== 'ttl' && kind !== 'audit' && kind !== 'fingerprint') {
+      throw new JobError('INVALID_KIND', 'kind 必须是 ttl、audit 或 fingerprint', 400)
+    }
     const provider = typeof input?.provider === 'string' ? input.provider.trim() : ''
     const model = typeof input?.model === 'string' ? input.model.trim() : ''
     if (provider.length === 0 || model.length === 0) throw new JobError('INVALID_ROUTE', 'provider 与 model 不能为空', 400)
 
-    const options = kind === 'ttl' ? normalizeTtlOptions(input.options) : normalizeAuditOptions(input.options)
+    const options = kind === 'ttl'
+      ? normalizeTtlOptions(input.options)
+      : kind === 'audit'
+        ? normalizeAuditOptions(input.options)
+        : normalizeFingerprintOptions(input.options)
     const seed = randomToken(6)
     const createdAt = this.now()
     const job = {
@@ -258,7 +276,9 @@ export class JobManager {
       report: null,
       ...(kind === 'ttl'
         ? { items: buildTtlPlanItems(options) }
-        : { probes: buildAuditProbeItems(options, seed) }),
+        : kind === 'audit'
+          ? { probes: buildAuditProbeItems(options, seed) }
+          : { probes: buildFingerprintProbeItems(options, seed) }),
     }
 
     this.jobs.unshift(job)
@@ -297,7 +317,8 @@ export class JobManager {
     const run = (async () => {
       try {
         if (job.kind === 'ttl') await executeTtlJob(job, deps)
-        else await executeAuditJob(job, deps)
+        else if (job.kind === 'audit') await executeAuditJob(job, deps)
+        else await executeFingerprintJob(job, deps)
         if (controller.signal.aborted) {
           if (controller.signal.reason === 'dispose' || this.disposed) {
             repairForResume(job)
@@ -313,9 +334,12 @@ export class JobManager {
           if (job.kind === 'ttl') {
             job.summary = inferTtlSummary(job)
             job.report = buildTtlReport(job, job.summary)
-          } else {
+          } else if (job.kind === 'audit') {
             job.summary = analyzeAuditJob(job)
             job.report = buildAuditReport(job, job.summary)
+          } else {
+            job.summary = analyzeFingerprintJob(job)
+            job.report = buildFingerprintReport(job, job.summary)
           }
         }
       } catch (error) {

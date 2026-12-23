@@ -6,6 +6,7 @@
  */
 
 import { formatDuration, formatPercent, formatRatio, formatTime, formatTokens } from './format.mjs'
+import { familyLabel } from './fingerprint.mjs'
 import { describePointRow } from './ttl.mjs'
 
 /**
@@ -157,5 +158,79 @@ export function buildAuditReport(job, analysis) {
   lines.push(`统计：${analysis.stats.requests} 次请求（含参考渠道）；prompt ${formatTokens(analysis.stats.promptTokens)} tokens，输出 ${formatTokens(analysis.stats.outputTokens)} tokens；耗时 ${formatDuration(analysis.stats.durationSeconds)}`)
   lines.push('')
   lines.push('口径：hardMax = 文本 UTF-8 字节数 + 模板开销（物理上限）；参考区间为常见 BPE 分词器的宽区间；有参考渠道时以同一文本在参考渠道的实际计数为准。')
+  return lines.join('\n')
+}
+
+/**
+ * Build the model-fingerprint text report.
+ * @param job - finished fingerprint job.
+ * @param analysis - result of analyzeFingerprintJob.
+ * @returns report text.
+ */
+export function buildFingerprintReport(job, analysis) {
+  const lines = []
+  lines.push('中转站水分检测 · 模型指纹检测')
+  lines.push(`检测时间：${formatTime(analysis.generatedAt)}`)
+  lines.push(`目标渠道：${routeLabel(job.providerName, job.provider)} / 模型：${routeLabel(job.modelName, job.model)}`)
+  if (job.options.reference !== null) {
+    lines.push(`参考渠道：${job.options.reference.provider} / ${job.options.reference.model}（逐条对比身份自述与分词器计数）`)
+  } else {
+    lines.push('参考渠道：未设置（仅凭响应元数据与身份自述判断；建议配置同模型官方/可信渠道做分词器对比）')
+  }
+  if (typeof job.reasoning === 'string' && job.reasoning.length > 0) lines.push(`思考档位：${job.reasoning}`)
+  lines.push(`标称模型家族：${familyLabel(analysis.claimedFamily)}`)
+  lines.push('')
+  lines.push(`结论：[${analysis.verdict}] ${analysis.headline}`)
+  lines.push('')
+  lines.push('发现：')
+  const labels = { critical: '严重', warn: '可疑', info: '提示', ok: '正常' }
+  for (const finding of analysis.findings) {
+    lines.push(`  - [${labels[finding.severity] ?? finding.severity}] ${finding.title}`)
+    lines.push(`    ${finding.detail}`)
+  }
+
+  const identityRows = analysis.rows.filter((row) => row.kind === 'identity')
+  if (identityRows.length > 0) {
+    lines.push('')
+    lines.push('身份自述：')
+    lines.push('  探针 | 回复 | 识别家族 | 参考渠道回复 | 判定')
+    for (const row of identityRows) {
+      if (row.status !== 'ok') {
+        lines.push(`  ${row.label} | 失败：${row.error?.message ?? '未知错误'}`)
+        continue
+      }
+      const ref = row.reference === null
+        ? '—'
+        : `${row.reference.text || '（空）'}（${familyLabel(row.reference.family)}）`
+      const verdict = row.flags.length > 0 ? row.flags.join(',') : 'ok'
+      lines.push(`  ${row.label} | ${row.text || '（空）'} | ${familyLabel(row.family)} | ${ref} | ${verdict}`)
+    }
+  }
+
+  const tokenizerRow = analysis.rows.find((row) => row.kind === 'tokenizer')
+  if (tokenizerRow !== undefined) {
+    lines.push('')
+    lines.push('分词器校准：')
+    if (tokenizerRow.status !== 'ok') {
+      lines.push(`  ${tokenizerRow.label} | ${tokenizerRow.status === 'no-usage' ? '无 usage' : `失败：${tokenizerRow.error?.message ?? '未知错误'}`}`)
+    } else {
+      const band = `${formatTokens(tokenizerRow.estimate.low)}–${formatTokens(tokenizerRow.estimate.high)}（期望 ${formatTokens(tokenizerRow.estimate.expected)}）`
+      const ref = tokenizerRow.reference === null
+        ? '—'
+        : `${formatTokens(tokenizerRow.reference.promptTotal)}（${formatRatio(tokenizerRow.reference.ratio)}）`
+      const verdict = tokenizerRow.flags.length > 0 ? tokenizerRow.flags.join(',') : 'ok'
+      lines.push(`  ${tokenizerRow.label} | ${tokenizerRow.chars} 字符 / ${formatTokens(tokenizerRow.bytes)} 字节 | 上报 prompt ${formatTokens(tokenizerRow.reported.promptTotal)} | 参考区间 ${band} | 上报/期望 ${formatRatio(tokenizerRow.ratio)} | 参考渠道 ${ref} | 判定 ${verdict}`)
+    }
+  }
+
+  const envelope = analysis.envelope
+  lines.push('')
+  lines.push('响应元数据：')
+  lines.push(`  响应 model：${envelope.responseModel ?? '—'}；响应 id：${envelope.responseId ?? '—'}；system_fingerprint：${envelope.systemFingerprint ?? '—'}；usage 风格：${envelope.usageStyle ?? '—'}；协议：${envelope.protocol ?? '—'}`)
+
+  lines.push('')
+  lines.push(`统计：${analysis.stats.requests} 次请求（含参考渠道）；prompt ${formatTokens(analysis.stats.promptTokens)} tokens，输出 ${formatTokens(analysis.stats.outputTokens)} tokens；耗时 ${formatDuration(analysis.stats.durationSeconds)}`)
+  lines.push('')
+  lines.push('口径：响应 model 字段与请求不一致、或同一段校准文本在目标/参考渠道的分词计数相差超过 15%，判定为指纹不符；身份自述受系统提示与幻觉影响，只作可疑项，不单独定罪。')
   return lines.join('\n')
 }

@@ -135,6 +135,29 @@ test('host plugin: routes work end-to-end with a fake llm and store', async () =
     const missing = await getJson(`/api/dsh-water-check/job?id=${encodeURIComponent(jobId)}`)
     assert.equal(missing.status, 404)
 
+    const fingerprintStart = await postJson('/api/dsh-water-check/start', {
+      kind: 'fingerprint',
+      provider: 'p',
+      model: 'm',
+      options: { includeIdentity: true, includeTokenizer: true },
+    })
+    assert.equal(fingerprintStart.status, 200)
+    assert.equal(fingerprintStart.body.job.kind, 'fingerprint')
+    const fingerprintId = fingerprintStart.body.job.id
+    let fingerprintJob = null
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const current = await getJson(`/api/dsh-water-check/job?id=${encodeURIComponent(fingerprintId)}`)
+      if (current.body.job.status !== 'running') {
+        fingerprintJob = current.body.job
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.ok(fingerprintJob)
+    assert.equal(fingerprintJob.status, 'done')
+    assert.equal(fingerprintJob.summary.verdict, 'match')
+    assert.match(fingerprintJob.report, /模型指纹检测/)
+
     const persisted = JSON.parse(await readFile(path.join(dir, 'dsh-water-check', 'jobs.json'), 'utf8'))
     assert.equal(Array.isArray(persisted.jobs), true)
   } finally {

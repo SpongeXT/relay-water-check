@@ -258,7 +258,9 @@ function buildInputRow(probe) {
   const estimate = probe.estimate
   const classification = classifyInputCount(result.promptTotal, estimate)
   const flags = [...classification.flags]
-  if (result.cacheReadTokens > Math.max(16, result.promptTotal * 0.2)) flags.push('cache_polluted')
+  const cacheOverPrompt = result.cacheOverPrompt === true || result.cacheReadTokens > result.promptTotal
+  if (cacheOverPrompt) flags.push('cache_over_prompt')
+  else if (result.cacheReadTokens > Math.max(16, result.promptTotal * 0.2)) flags.push('cache_polluted')
 
   let reference = null
   if (probe.reference?.ok && probe.reference.promptTotal > 0) {
@@ -273,6 +275,7 @@ function buildInputRow(probe) {
   let severity = classification.severity
   if (reference !== null && reference.ratio > 1.2 && severity !== 'critical') severity = 'warn'
   if (flags.includes('cache_polluted') && severity === 'ok') severity = 'warn'
+  if (cacheOverPrompt) severity = 'critical'
 
   return {
     key: probe.key,
@@ -412,6 +415,10 @@ function buildCacheCheck(probes) {
     status = 'no-hit'
     severity = 'info'
     flags.push('cache_no_hit')
+  } else if (hit.result.cacheOverPrompt === true || cacheRead > hitTotal) {
+    status = 'double-charge'
+    severity = 'critical'
+    flags.push('cache_double_charge', 'cache_over_prompt')
   } else if ((inflation !== null && inflation > 1.3)
     || (warmTotal > 0 && uncached > warmTotal * 0.75 && cacheRead > warmTotal * 0.3)) {
     status = 'double-charge'
@@ -524,6 +531,17 @@ export function analyzeAuditJob(job) {
     )
   }
 
+  const overPrompt = okInput.filter((row) => row.flags.includes('cache_over_prompt'))
+  if (overPrompt.length > 0) {
+    const example = overPrompt[0]
+    add(
+      'CACHE_OVER_PROMPT',
+      'critical',
+      '上报的缓存读 token 超过总 prompt',
+      `${overPrompt.length} 条探针的 cacheReadTokens 大于 prompt 总 token。例如「${example.label}」：总 prompt ${formatTokens(example.reported.promptTotal)}，其中缓存读 ${formatTokens(example.reported.cacheReadTokens)}。缓存读是 prompt 的子集，超过总数说明 usage 被改写或伪造。`,
+    )
+  }
+
   // --- Reference-channel comparison ---
   const referenceRows = okInput.filter((row) => row.reference !== null)
   let referenceSummary = null
@@ -567,7 +585,7 @@ export function analyzeAuditJob(job) {
     add('INPUT_REFERENCE_INCOMPLETE', 'info', '参考渠道有效对比不足', '只取得 1 条可对比结果，无法形成统计结论。')
   }
 
-  if (okInput.length > 0 && !findings.some((finding) => ['INPUT_IMPOSSIBLE', 'INPUT_INFLATED', 'INPUT_FLAT_COUNTING', 'INPUT_REFERENCE_INFLATED'].includes(finding.id))) {
+  if (okInput.length > 0 && !findings.some((finding) => ['INPUT_IMPOSSIBLE', 'INPUT_INFLATED', 'INPUT_FLAT_COUNTING', 'INPUT_REFERENCE_INFLATED', 'CACHE_OVER_PROMPT'].includes(finding.id))) {
     add(
       'INPUT_OK',
       'ok',
@@ -624,11 +642,14 @@ export function analyzeAuditJob(job) {
   // --- Cache billing side ---
   if (cacheCheck !== null) {
     if (cacheCheck.status === 'double-charge') {
+      const overNote = cacheCheck.flags.includes('cache_over_prompt')
+        ? `复测上报的缓存读 ${formatTokens(cacheCheck.cacheRead)} 已超过总 prompt ${formatTokens(cacheCheck.hitTotal)}，usage 字段自相矛盾。`
+        : ''
       add(
         'CACHE_DOUBLE_CHARGE',
         'critical',
         '缓存命中后疑似重复计费',
-        `首次 prompt ${formatTokens(cacheCheck.warmTotal)} token；复测 prompt ${formatTokens(cacheCheck.hitTotal)} token（${formatRatio(cacheCheck.inflation)}），其中缓存读 ${formatTokens(cacheCheck.cacheRead)}、未缓存 ${formatTokens(cacheCheck.uncached)}。命中缓存后总 prompt 不应膨胀，疑似把缓存部分又按未缓存计了一次。`,
+        `首次 prompt ${formatTokens(cacheCheck.warmTotal)} token；复测 prompt ${formatTokens(cacheCheck.hitTotal)} token（${formatRatio(cacheCheck.inflation)}），其中缓存读 ${formatTokens(cacheCheck.cacheRead)}、未缓存 ${formatTokens(cacheCheck.uncached)}。命中缓存后总 prompt 不应膨胀，疑似把缓存部分又按未缓存计了一次。${overNote}`,
       )
     } else if (cacheCheck.status === 'partial-charge') {
       add(

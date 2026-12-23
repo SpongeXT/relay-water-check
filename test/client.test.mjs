@@ -163,3 +163,76 @@ test('client controller: loads catalog, starts a TTL job, polls and renders page
   assert.equal(tree.type, 'div')
   assert.equal(tree.props['data-dsh-plugin'], 'water-check')
 })
+
+test('client controller: starts a fingerprint job and renders the fingerprint tab', async () => {
+  const loaded = await loadClient()
+  const { createController } = loaded.exports
+  const calls = []
+  const job = {
+    id: 'wc-fp',
+    kind: 'fingerprint',
+    provider: 'p1',
+    model: 'm1',
+    providerName: '渠道一',
+    modelName: 'm1',
+    status: 'running',
+    createdAt: 1_700_000_000_000,
+    startedAt: 1_700_000_000_000,
+    finishedAt: null,
+    error: null,
+    summary: null,
+    report: null,
+    options: { includeIdentity: true, includeTokenizer: true, timeout: 120, reference: null },
+    probes: [
+      { key: 'identity-self', kind: 'identity', subtype: 'self', label: '身份自述 · 模型名', maxTokens: 48, phase: 'pending', result: null, reference: null, referenceError: null, error: null },
+    ],
+  }
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    const json = (body) => ({ ok: true, status: 200, json: async () => body })
+    if (url === 'api/dsh-water-check/catalog') {
+      return json({
+        ok: true,
+        providers: [{ id: 'p1', name: '渠道一', models: [{ id: 'm1', name: '模型一' }] }],
+        defaultRoute: { provider: 'p1', model: 'm1' },
+      })
+    }
+    if (url === 'api/dsh-water-check/jobs') {
+      return json({ ok: true, jobs: [{ id: 'wc-fp', kind: 'fingerprint', provider: 'p1', model: 'm1', providerName: '渠道一', modelName: 'm1', status: 'running', createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_000, finishedAt: null, headline: null, tag: null }], activeId: 'wc-fp' })
+    }
+    if (url.startsWith('api/dsh-water-check/job?')) return json({ ok: true, job })
+    if (url === 'api/dsh-water-check/start') {
+      const body = JSON.parse(init.body)
+      assert.equal(body.kind, 'fingerprint')
+      assert.equal(body.options.includeIdentity, true)
+      assert.equal(body.options.includeTokenizer, true)
+      return json({ ok: true, job })
+    }
+    throw new Error(`unexpected url ${url}`)
+  }
+  const store = new Map()
+  const storage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, value),
+  }
+  const controller = createController({ layout: { selectPanel() {} }, fetchImpl, storage })
+  controller.open('session-1')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(controller.getSnapshot().activeFingerprint.id, 'wc-fp')
+  controller.setTab('fingerprint')
+  assert.equal(controller.getSnapshot().tab, 'fingerprint')
+  controller.setFingerprintForm({ includeTokenizer: false })
+  await controller.startFingerprint()
+  assert.ok(calls.some((entry) => entry.url === 'api/dsh-water-check/start'))
+  controller.dispose()
+
+  const registered = []
+  loaded.exports.apply({
+    effect(fn) { fn() },
+    get(name) { return name === 'layout' ? { selectPanel() {} } : undefined },
+    slots: { inject: (name, fn) => fn(), register: (spec, component) => { registered.push({ spec, component }); return () => {} } },
+  })
+  const main = registered.find((entry) => entry.spec.name === 'main').component
+  const tree = main({ controller })
+  assert.equal(tree.type, 'div')
+})

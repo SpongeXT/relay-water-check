@@ -8,19 +8,21 @@
 
 import { writeFile } from 'node:fs/promises'
 import { analyzeAuditJob, buildAuditProbeItems, executeAuditJob } from '../src/core/audit.mjs'
+import { analyzeFingerprintJob, buildFingerprintProbeItems, executeFingerprintJob } from '../src/core/fingerprint.mjs'
 import { formatDuration, formatTime, formatTokens } from '../src/core/format.mjs'
 import { defaultSleep } from '../src/core/jobs.mjs'
-import { normalizeAuditOptions, normalizeTtlOptions } from '../src/core/options.mjs'
+import { normalizeAuditOptions, normalizeFingerprintOptions, normalizeTtlOptions } from '../src/core/options.mjs'
 import { randomToken } from '../src/core/payload.mjs'
-import { buildAuditReport, buildTtlReport } from '../src/core/report.mjs'
+import { buildAuditReport, buildFingerprintReport, buildTtlReport } from '../src/core/report.mjs'
 import { buildTtlPlanItems, executeTtlJob, inferTtlSummary } from '../src/core/ttl.mjs'
 import { createHttpCall, normalizeProtocol } from '../src/standalone/transport.mjs'
 
-const HELP = `water-check — 中转站水分检测（缓存寿命 + 计费水分）
+const HELP = `water-check — 中转站水分检测（缓存寿命 + 计费水分 + 模型指纹）
 
 用法：
-  node bin/water-check.mjs ttl    --protocol <p> --base-url <url> --model <m> [选项]
-  node bin/water-check.mjs audit  --protocol <p> --base-url <url> --model <m> [选项]
+  node bin/water-check.mjs ttl          --protocol <p> --base-url <url> --model <m> [选项]
+  node bin/water-check.mjs audit        --protocol <p> --base-url <url> --model <m> [选项]
+  node bin/water-check.mjs fingerprint  --protocol <p> --base-url <url> --model <m> [选项]
 
 协议（--protocol）：
   openai-completions   多数中转站 / OpenAI 兼容 /chat/completions（默认）
@@ -58,7 +60,16 @@ Audit 选项（audit）：
   --reference-model <m>      参考渠道模型名
   --reference-api-key <key> / --reference-api-key-env <NAME>（默认 WATER_CHECK_REFERENCE_API_KEY）
 
-退出码：audit 0=未见异常 1=可疑 2=检测到水分 3=无法判定 4=运行失败；ttl 0=完成。
+Fingerprint 选项（fingerprint）：
+  --no-identity              跳过身份自述探针（模型名 / 开发方）
+  --no-tokenizer             跳过分词器校准探针
+  --reference-base-url <url> 参考渠道（官方/可信同模型）根地址，逐条对比身份自述与分词器计数
+  --reference-protocol <p>   参考渠道协议（默认与目标相同）
+  --reference-model <m>      参考渠道模型名
+  --reference-api-key <key> / --reference-api-key-env <NAME>（默认 WATER_CHECK_REFERENCE_API_KEY）
+
+退出码：audit 0=未见异常 1=可疑 2=检测到水分 3=无法判定 4=运行失败；
+        fingerprint 0=指纹一致 1=可疑 2=指纹不符 3=无法判定 4=运行失败；ttl 0=完成。
 
 示例：
   WATER_CHECK_API_KEY=sk-xxx node bin/water-check.mjs ttl \\
@@ -69,6 +80,11 @@ Audit 选项（audit）：
     --protocol openai-responses --base-url https://relay.example.com/v1 --model gpt-6.1-sol \\
     --claimed-multiplier 1.5 --reference-base-url https://api.openai.com/v1 \\
     --reference-model gpt-6.1-sol --reference-api-key-env OPENAI_API_KEY
+
+  WATER_CHECK_API_KEY=sk-relay node bin/water-check.mjs fingerprint \\
+    --protocol anthropic-messages --base-url https://relay.example.com --model claude-sonnet-4-5 \\
+    --reference-base-url https://api.anthropic.com --reference-model claude-sonnet-4-5 \\
+    --reference-api-key-env ANTHROPIC_API_KEY
 `
 
 /**
@@ -241,8 +257,8 @@ async function main(argv) {
     return args._.length === 0 && args.help !== true ? 1 : 0
   }
   const kind = args._[0]
-  if (kind !== 'ttl' && kind !== 'audit') {
-    throw new Error(`未知子命令：${kind}（可选 ttl / audit）`)
+  if (kind !== 'ttl' && kind !== 'audit' && kind !== 'fingerprint') {
+    throw new Error(`未知子命令：${kind}（可选 ttl / audit / fingerprint）`)
   }
   const protocol = normalizeProtocol(typeof args.protocol === 'string' ? args.protocol : 'openai-completions')
   const baseURL = typeof args['base-url'] === 'string' ? args['base-url'] : ''
@@ -280,17 +296,26 @@ async function main(argv) {
       }
       if (reference.apiKey.length === 0) throw new Error('参考渠道缺少 API Key（--reference-api-key 或 WATER_CHECK_REFERENCE_API_KEY）')
     }
-    options = normalizeAuditOptions({
-      inputTypes: listArg(args.types) === undefined ? undefined : String(listArg(args.types)).split(/[\s,]+/u).filter(Boolean),
-      sizes: listArg(args.sizes),
-      includeOutput: args['no-output'] !== true,
-      includeCache: args['no-cache'] !== true,
-      maxTokens: args['max-tokens'] === undefined ? undefined : numberArg(args['max-tokens'], 16, '--max-tokens'),
-      outputMaxTokens: args['output-max-tokens'] === undefined ? undefined : numberArg(args['output-max-tokens'], 256, '--output-max-tokens'),
-      timeout,
-      claimedMultiplier: args['claimed-multiplier'] === undefined ? undefined : numberArg(args['claimed-multiplier'], 1, '--claimed-multiplier'),
-      reference: reference === null ? null : { provider: reference.provider, model: reference.model },
-    })
+    if (kind === 'audit') {
+      options = normalizeAuditOptions({
+        inputTypes: listArg(args.types) === undefined ? undefined : String(listArg(args.types)).split(/[\s,]+/u).filter(Boolean),
+        sizes: listArg(args.sizes),
+        includeOutput: args['no-output'] !== true,
+        includeCache: args['no-cache'] !== true,
+        maxTokens: args['max-tokens'] === undefined ? undefined : numberArg(args['max-tokens'], 16, '--max-tokens'),
+        outputMaxTokens: args['output-max-tokens'] === undefined ? undefined : numberArg(args['output-max-tokens'], 256, '--output-max-tokens'),
+        timeout,
+        claimedMultiplier: args['claimed-multiplier'] === undefined ? undefined : numberArg(args['claimed-multiplier'], 1, '--claimed-multiplier'),
+        reference: reference === null ? null : { provider: reference.provider, model: reference.model },
+      })
+    } else {
+      options = normalizeFingerprintOptions({
+        includeIdentity: args['no-identity'] !== true,
+        includeTokenizer: args['no-tokenizer'] !== true,
+        timeout,
+        reference: reference === null ? null : { provider: reference.provider, model: reference.model },
+      })
+    }
   }
 
   const controller = new AbortController()
@@ -344,7 +369,9 @@ async function main(argv) {
     report: null,
     ...(kind === 'ttl'
       ? { items: buildTtlPlanItems(options) }
-      : { probes: buildAuditProbeItems(options, seed) }),
+      : kind === 'audit'
+        ? { probes: buildAuditProbeItems(options, seed) }
+        : { probes: buildFingerprintProbeItems(options, seed) }),
   }
 
   console.error(`water-check ${kind} · ${protocol} · ${job.provider}/${model}`)
@@ -352,7 +379,7 @@ async function main(argv) {
     const total = job.items.reduce((sum, item) => sum + 1 + item.probeTimes.length, 0)
     console.error(`计划：${job.items.length} 项 / ${total} 次请求；预计等待 ${formatDuration(job.items.reduce((sum, item) => sum + Math.max(...item.probeTimes), 0))}（顺序执行）`)
   } else {
-    console.error(`计划：${job.probes.length} 个探针${reference === null ? '' : `；参考渠道 ${reference.model} 逐条对比输入 token`}`)
+    console.error(`计划：${job.probes.length} 个探针${reference === null ? '' : `；参考渠道 ${reference.model} 逐条对比`}`)
   }
 
   const announce = createAnnouncer()
@@ -367,7 +394,8 @@ async function main(argv) {
   }
 
   if (kind === 'ttl') await executeTtlJob(job, deps)
-  else await executeAuditJob(job, deps)
+  else if (kind === 'audit') await executeAuditJob(job, deps)
+  else await executeFingerprintJob(job, deps)
 
   job.finishedAt = Date.now()
   if (controller.signal.aborted) {
@@ -380,9 +408,12 @@ async function main(argv) {
   if (kind === 'ttl') {
     job.summary = inferTtlSummary(job)
     job.report = buildTtlReport(job, job.summary)
-  } else {
+  } else if (kind === 'audit') {
     job.summary = analyzeAuditJob(job)
     job.report = buildAuditReport(job, job.summary)
+  } else {
+    job.summary = analyzeFingerprintJob(job)
+    job.report = buildFingerprintReport(job, job.summary)
   }
 
   process.stdout.write(`${job.report}\n`)
@@ -393,6 +424,14 @@ async function main(argv) {
   process.off('SIGINT', onSigint)
 
   if (kind === 'ttl') return 0
+  if (kind === 'fingerprint') {
+    switch (job.summary.verdict) {
+      case 'match': return 0
+      case 'suspicious': return 1
+      case 'mismatch': return 2
+      default: return 3
+    }
+  }
   switch (job.summary.verdict) {
     case 'clean': return 0
     case 'suspect': return 1
