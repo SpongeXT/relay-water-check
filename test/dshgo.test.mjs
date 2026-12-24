@@ -294,13 +294,21 @@ test('dsh-go panel view, snapshot, strip, and actions run through a fake bridge'
     assert.equal(selectEffect.refresh, true)
     assert.equal(panelConfig.actions.selectJob(scope, { locale: 'zh-CN', value: { id: 'nope' } }).toast, '任务不存在')
 
+    const badStart = panelConfig.actions.start(scope, {
+      locale: 'zh-CN',
+      value: { values: { 'data.form.provider': 'p', 'data.form.model': 'nope', 'data.form.kind': 'ttl' } },
+    })
+    const badResult = await badStart.result()
+    assert.equal(badResult.toast, '启动失败')
+    assert.ok(await waitFor(() => panelEmits.some((emit) => /未找到模型 nope/.test(emit.errorNotice))))
+    assert.equal(manager.list().length, 1)
+
     const cancelEffect = panelConfig.actions.cancel(scope, { locale: 'zh-CN' })
     assert.equal(cancelEffect.toast, '没有运行中的任务')
 
     const deleteEffect = panelConfig.actions.deleteJob(scope, { locale: 'zh-CN', value: { id: job.id } })
     assert.equal(typeof deleteEffect.result, 'function')
     const deleteResult = await deleteEffect.result()
-    assert.equal(deleteResult.refresh, true)
     assert.equal(deleteResult.toast, '已删除')
     assert.equal(manager.get(job.id), undefined)
     assert.equal(manager.list().length, 0)

@@ -383,7 +383,8 @@ async function main(argv) {
   console.error(`water-check ${kind} · ${protocol} · ${job.provider}/${model}`)
   if (kind === 'ttl') {
     const total = job.items.reduce((sum, item) => sum + 1 + item.probeTimes.length, 0)
-    console.error(`计划：${job.items.length} 项 / ${total} 次请求；预计等待 ${formatDuration(job.items.reduce((sum, item) => sum + Math.max(...item.probeTimes), 0))}（顺序执行）`)
+    const waitSeconds = job.items.reduce((longest, item) => Math.max(longest, ...item.probeTimes), 0)
+    console.error(`计划：${job.items.length} 项 / ${total} 次请求；预计等待 ${formatDuration(waitSeconds)}（并行执行，各时间点同时预热）`)
   } else {
     console.error(`计划：${job.probes.length} 个探针${reference === null ? '' : `；参考渠道 ${reference.model} 逐条对比`}`)
   }

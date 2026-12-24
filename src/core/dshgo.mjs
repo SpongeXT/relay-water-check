@@ -362,6 +362,17 @@ async function startJob(ctx, manager, state, forcedKind) {
   if (provider.length === 0 || model.length === 0) throw new Error('请选择渠道和模型')
   const entry = ctx.llm.listProviders().find((item) => item.id === provider)
   if (entry === undefined) throw new Error(`未找到渠道 ${provider}`)
+  if (typeof ctx.llm.listModels === 'function') {
+    let models = []
+    try {
+      models = await ctx.llm.listModels(provider)
+    } catch (error) {
+      throw new Error(`无法读取渠道 ${provider} 的模型列表：${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!Array.isArray(models) || !models.some((item) => item.id === model)) {
+      throw new Error(`渠道 ${provider} 下未找到模型 ${model}`)
+    }
+  }
   const efforts = await resolveEfforts(ctx.llm, provider, model)
   const reasoning = pickReasoningEffort(efforts.map((effort) => effort.id))
   const options = kind === 'ttl'
@@ -1072,20 +1083,21 @@ export function attachDshGo(ctx, manager) {
       if (job.status === 'running') return { toast: zh ? '运行中请先取消' : 'Cancel before deleting' }
       if (state.selectedJobId === id) state.selectedJobId = null
       state.errorNotice = ''
+      const finish = (toast) => {
+        publishScope(scope)
+        requestRefresh(scope)
+        return { toast }
+      }
       return {
         pending: { label: zh ? '正在删除' : 'Deleting', timeoutMs: 10_000 },
         result: async () => {
           try {
             await manager.deleteJob(id)
-            publishScope(scope)
-            requestRefresh(scope)
-            return { toast: zh ? '已删除' : 'Deleted', refresh: true }
+            return finish(zh ? '已删除' : 'Deleted')
           } catch (error) {
             logger?.warn?.('water-check: dsh-go delete failed', error)
             state.errorNotice = error instanceof Error ? error.message : String(error)
-            publishScope(scope)
-            requestRefresh(scope)
-            return { toast: zh ? '删除失败' : 'Delete failed', refresh: true }
+            return finish(zh ? '删除失败' : 'Delete failed')
           }
         },
       }
