@@ -254,4 +254,4 @@ test/                     单测与端到端测试
 
 ## License
 
-MIT
+MIT-NC (MIT Non-Commercial License). Commercial use requires prior written permission from the copyright holder; see [LICENSE](LICENSE).

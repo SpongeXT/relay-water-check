@@ -1,8 +1,8 @@
 {
   "name": "dsh-water-check",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "DeepSeek Harness plugin: measure relay prompt-cache lifetime (TTL), audit token billing for inflated multipliers, and fingerprint whether the relay serves the claimed model.",
-  "license": "MIT",
+  "license": "MIT-NC",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/SpongeXT/relay-water-check.git"
